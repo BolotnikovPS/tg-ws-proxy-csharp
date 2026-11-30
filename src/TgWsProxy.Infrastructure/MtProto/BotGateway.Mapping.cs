@@ -63,10 +63,18 @@ public sealed partial class BotGateway
             }
         }
 
-        if (m.flags.HasFlag(Message.Flags.has_from_id) && m.from_id is PeerUser fromUser
-            && users != null && users.TryGetValue(fromUser.user_id, out var u) && u is User sender)
+        if (m.flags.HasFlag(Message.Flags.has_from_id) && m.from_id is PeerUser fromUser)
         {
-            message["from"] = BuildUser(sender);
+            // id отправителя всегда лежит в from_id.user_id, даже если в users его нет:
+            // userEmpty → ReadTLDictionary кладёт null. Настоящий Bot API всегда отдаёт from.id,
+            // поэтому при неизвестном профиле даём минимальный {id, is_bot}, а не опускаем from.
+            message["from"] = users != null && users.TryGetValue(fromUser.user_id, out var u) && u is User sender
+                ? BuildUser(sender)
+                : new Dictionary<string, object>
+                {
+                    ["id"] = fromUser.user_id,
+                    ["is_bot"] = false,
+                };
         }
 
         var chat = BuildChat(m.peer_id, chats);

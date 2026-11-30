@@ -88,8 +88,10 @@ public class BotGatewayGetUpdatesTests
     }
 
     [Fact]
-    public void BuildMessage_OmitsFrom_WhenSenderUnknown()
+    public void BuildMessage_MapsFromId_WhenSenderUnknown()
     {
+        // Отправитель отсутствует в users (userEmpty → null): from должен остаться
+        // с id из from_id.user_id, а не пропадать целиком.
         var msg = new MtProtoTL.Message
         {
             id = 9,
@@ -101,7 +103,9 @@ public class BotGatewayGetUpdatesTests
         };
 
         var built = BotGateway.BuildMessage(msg, [], null);
-        Assert.False(built.ContainsKey("from"));
+        var from = (Dictionary<string, object>)built["from"];
+        Assert.Equal(999L, (long)from["id"]);
+        Assert.False((bool)from["is_bot"]);
         Assert.True(built.ContainsKey("chat"));
     }
 

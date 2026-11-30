@@ -183,7 +183,8 @@ public class BotGatewayOtherUpdatesTests
 
         var query = Assert.Single(updates)["callback_query"] as Dictionary<string, object>;
         Assert.NotNull(query);
-        Assert.False(query.ContainsKey("from"));
+        var from = Assert.IsType<Dictionary<string, object>>(query["from"]);
+        Assert.Equal(10L, (long)from["id"]);
     }
 
     [Fact]

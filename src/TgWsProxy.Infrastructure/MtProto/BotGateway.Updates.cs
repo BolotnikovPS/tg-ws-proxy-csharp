@@ -351,10 +351,13 @@ public sealed partial class BotGateway
             ["chat_instance"] = cb.chat_instance.ToString(CultureInfo.InvariantCulture),
         };
 
-        if (users != null && users.TryGetValue(cb.user_id, out var from) && from != null)
-        {
-            query["from"] = BuildUser(from);
-        }
+        query["from"] = users != null && users.TryGetValue(cb.user_id, out var from) && from != null
+            ? BuildUser(from)
+            : new Dictionary<string, object>
+            {
+                ["id"] = cb.user_id,
+                ["is_bot"] = false,
+            };
 
         // Bot API допускает callback_query без message (кнопка на inline-сообщении),
         // поэтому неразрешимый пир просто опускаем, а не отдаём chat: null.
@@ -394,10 +397,13 @@ public sealed partial class BotGateway
             ["offset"] = iq.offset ?? string.Empty,
         };
 
-        if (users != null && users.TryGetValue(iq.user_id, out var from) && from != null)
-        {
-            query["from"] = BuildUser(from);
-        }
+        query["from"] = users != null && users.TryGetValue(iq.user_id, out var from) && from != null
+            ? BuildUser(from)
+            : new Dictionary<string, object>
+            {
+                ["id"] = iq.user_id,
+                ["is_bot"] = false,
+            };
 
         if (iq.flags.HasFlag(UpdateBotInlineQuery.Flags.has_geo) && iq.geo is GeoPoint geo)
         {
@@ -427,10 +433,13 @@ public sealed partial class BotGateway
             ["query"] = chosen.query ?? string.Empty,
         };
 
-        if (users != null && users.TryGetValue(chosen.user_id, out var from) && from != null)
-        {
-            result["from"] = BuildUser(from);
-        }
+        result["from"] = users != null && users.TryGetValue(chosen.user_id, out var from) && from != null
+            ? BuildUser(from)
+            : new Dictionary<string, object>
+            {
+                ["id"] = chosen.user_id,
+                ["is_bot"] = false,
+            };
 
         return result;
     }
