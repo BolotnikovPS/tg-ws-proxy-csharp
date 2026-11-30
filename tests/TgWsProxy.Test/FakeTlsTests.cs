@@ -415,10 +415,7 @@ public class FakeTlsTests
     }
 
     [Fact]
-    public void FirstAppDataRecordLength_ReturnsNull_ForIncompleteHeader()
-    {
-        Assert.Null(FakeTlsCodec.FirstAppDataRecordLength([0x16, 0x03, 0x03]));
-    }
+    public void FirstAppDataRecordLength_ReturnsNull_ForIncompleteHeader() => Assert.Null(FakeTlsCodec.FirstAppDataRecordLength([0x16, 0x03, 0x03]));
 
     [Fact]
     public void FirstAppDataRecordLength_ReturnsNull_ForIncompleteBody()

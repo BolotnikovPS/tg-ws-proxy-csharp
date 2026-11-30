@@ -129,7 +129,7 @@ internal sealed class CfConnectionStrategy(
             cancellationToken.ThrowIfCancellationRequested();
 
             var name = domains[index];
-            var useTls = secure && (tlsFirst != (timeouts % 2 != 0));
+            var useTls = secure && tlsFirst != (timeouts % 2 != 0);
             if (retrySingleDomain && index == 1 && timeouts == 0)
             {
                 // Первый заход был пропущен из-за охлаждения — инвертируем режим.

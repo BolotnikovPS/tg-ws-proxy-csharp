@@ -27,8 +27,8 @@ public sealed class PingPongLayoutTests
         return stream.ToArray();
     }
 
-    private static IObject? Deserialize(byte[] bytes) =>
-        new BinaryReader(new MemoryStream(bytes), System.Text.Encoding.UTF8).ReadTLObject();
+    private static IObject? Deserialize(byte[] bytes)
+        => new BinaryReader(new MemoryStream(bytes), System.Text.Encoding.UTF8).ReadTLObject();
 
     [Fact]
     public void Ping_Serialization_Layout()

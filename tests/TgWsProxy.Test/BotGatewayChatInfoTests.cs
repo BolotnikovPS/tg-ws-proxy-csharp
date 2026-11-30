@@ -109,7 +109,7 @@ public class BotGatewayChatInfoTests
             flags = MtProtoTL.User.Flags.has_bot_inline_placeholder,
             flags2 = MtProtoTL.User.Flags2.has_usernames,
             bot_inline_placeholder = "",
-            usernames = Array.Empty<MtProtoTL.Username>(),
+            usernames = [],
         };
 
         var dto = BotGateway.BuildBotFullInfo(user);

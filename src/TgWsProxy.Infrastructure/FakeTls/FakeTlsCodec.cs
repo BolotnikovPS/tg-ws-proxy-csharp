@@ -195,7 +195,7 @@ internal static class FakeTlsCodec
             return;
         }
 
-        var listLength = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(0, 2));
+        var listLength = BinaryPrimitives.ReadUInt16BigEndian(data[..2]);
         var end = Math.Min(data.Length, 2 + listLength);
         var pos = 2;
 
@@ -389,7 +389,7 @@ internal static class FakeTlsCodec
                 return length;
             }
 
-            if (type != RecordHandshake && type != RecordChangeCipherSpec)
+            if (type is not RecordHandshake and not RecordChangeCipherSpec)
             {
                 // Посторонний тип записи: профиль снять нельзя.
                 return 0;

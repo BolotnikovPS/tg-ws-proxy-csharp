@@ -22,10 +22,7 @@ public class BotApiRetryAfterTests
     [InlineData("SOMETHING_ELSE", 1)]
     [InlineData("", 1)]
     [InlineData(null, 1)]
-    public void ParseFloodWaitSeconds_ReadsSeconds_AndFallsBackToOne(string? message, int expected)
-    {
-        Assert.Equal(expected, BotGateway.ParseFloodWaitSeconds(message!));
-    }
+    public void ParseFloodWaitSeconds_ReadsSeconds_AndFallsBackToOne(string? message, int expected) => Assert.Equal(expected, BotGateway.ParseFloodWaitSeconds(message!));
 
     [Fact]
     public void TooManyRequests_FillsRetryAfter_AndDescription()

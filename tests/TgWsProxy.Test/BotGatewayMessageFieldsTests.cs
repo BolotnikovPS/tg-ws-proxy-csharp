@@ -9,16 +9,13 @@ namespace TgWsProxy.Test;
 /// </summary>
 public class BotGatewayMessageFieldsTests
 {
-    private static MtProtoTL.Message NewMessage()
+    private static MtProtoTL.Message NewMessage() => new()
     {
-        return new MtProtoTL.Message
-        {
-            id = 10,
-            peer_id = new MtProtoTL.PeerUser { user_id = 20 },
-            date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
-            message = "hello",
-        };
-    }
+        id = 10,
+        peer_id = new MtProtoTL.PeerUser { user_id = 20 },
+        date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        message = "hello",
+    };
 
     [Fact]
     public void BuildMessage_MapsReplyToMessage()
@@ -188,7 +185,7 @@ public class BotGatewayMessageFieldsTests
             date = new DateTime(2025, 12, 31, 0, 0, 0, DateTimeKind.Utc),
         };
 
-        var built = BotGateway.BuildMessage(msg, new Dictionary<long, MtProtoTL.User>(), null);
+        var built = BotGateway.BuildMessage(msg, [], null);
 
         Assert.False(built.ContainsKey("forward_origin"));
     }

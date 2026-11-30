@@ -25,9 +25,7 @@ internal sealed class ClientDisconnectWatch : IAsyncDisposable
         CancellationTokenSource session,
         string scope,
         ILogger logger)
-    {
-        loop = WatchAsync(client, session, scope, logger, stop.Token);
-    }
+        => loop = WatchAsync(client, session, scope, logger, stop.Token);
 
     /// <summary>
     /// Начинает наблюдение за клиентским сокетом; отмена <paramref name="session"/>

@@ -285,7 +285,7 @@ internal sealed class CfWorkerPool(
             return;
         }
 
-        targets[dc] = new RefillTarget(fallbackDst, workerDomains.ToArray());
+        targets[dc] = new RefillTarget(fallbackDst, [.. workerDomains]);
         EnsureRotationStarted();
 
         // Если все домены в cooldown, незачем пытаться наполнить бакет сейчас:

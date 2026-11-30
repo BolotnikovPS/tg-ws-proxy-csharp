@@ -135,7 +135,7 @@ public sealed class CfWorkerPoolTests
 
         Assert.NotNull(connected);
         Assert.Equal(Domains[0], connected.Value.Domain);
-        Assert.Equal(new[] { true, false }, factory.SecureModes);
+        Assert.Equal([true, false], factory.SecureModes);
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public sealed class CfWorkerPoolTests
         using var pool = CreatePool(factory);
 
         Assert.Null(await pool.ConnectOneAsync(Domains, FallbackDst, 2, CancellationToken.None));
-        Assert.Equal(new[] { true }, factory.SecureModes);
+        Assert.Equal([true], factory.SecureModes);
     }
 
     private static CfWorkerPool CreatePool(IRawWebSocketFactory factory)

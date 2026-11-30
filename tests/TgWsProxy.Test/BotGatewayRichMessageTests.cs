@@ -11,8 +11,8 @@ namespace TgWsProxy.Test;
 /// </summary>
 public class BotGatewayRichMessageTests
 {
-    private static (string Text, MtProtoTL.MessageEntity[] Entities) ParseHtml(string html) =>
-        BotGateway.ResolveTextAndEntities(new Dictionary<string, object> { ["parse_mode"] = "HTML" }, html);
+    private static (string Text, MtProtoTL.MessageEntity[] Entities) ParseHtml(string html)
+        => BotGateway.ResolveTextAndEntities(new Dictionary<string, object> { ["parse_mode"] = "HTML" }, html);
 
     [Fact]
     public void Html_LinkAttribute_DoesNotCaptureClosingQuote()

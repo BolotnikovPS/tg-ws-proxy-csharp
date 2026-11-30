@@ -27,7 +27,7 @@ public sealed class CfConnectionStrategyTests
         Assert.Equal(Domain, connected.Value.Name);
 
         // Первая попытка — TLS (приоритет по умолчанию), вторая — уже без TLS.
-        Assert.Equal(new[] { true, false }, factory.SecureModes);
+        Assert.Equal([true, false], factory.SecureModes);
 
         // Пара (домен, TLS) в охлаждении: H2-пул не должен ходить на этот домен по TLS.
         Assert.True(strategy.TlsInCooldown(Domain));
@@ -46,7 +46,7 @@ public sealed class CfConnectionStrategyTests
         await ConnectAsync(strategy, secure: true);
 
         // Второй вызов начинает с plain: TLS-пара ещё остывает, а plain работает.
-        Assert.Equal(new[] { true, false, false }, factory.SecureModes);
+        Assert.Equal([true, false, false], factory.SecureModes);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class CfConnectionStrategyTests
         var connected = await ConnectAsync(strategy, secure: false);
 
         Assert.NotNull(connected);
-        Assert.Equal(new[] { false }, factory.SecureModes);
+        Assert.Equal([false], factory.SecureModes);
     }
 
     private static Task<(IRawWebSocket Ws, string Name)?> ConnectAsync(CfConnectionStrategy strategy, bool secure)
@@ -140,7 +140,7 @@ public sealed class CfConnectionStrategyTests
                 secureModes.Add(secure);
             }
 
-            if (failAll || (secure && failTls))
+            if (failAll || secure && failTls)
             {
                 throw new TimeoutException(secure ? "tls handshake timed out" : "connect timed out");
             }

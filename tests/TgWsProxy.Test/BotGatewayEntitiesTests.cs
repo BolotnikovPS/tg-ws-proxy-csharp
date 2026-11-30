@@ -159,8 +159,6 @@ public class BotGatewayEntitiesTests
 
     [Fact]
     public void ValidateArgsBeforeNetwork_SendRichMessageWithChatId_Passes()
-    {
-        BotGateway.ValidateArgsBeforeNetwork(
+        => BotGateway.ValidateArgsBeforeNetwork(
             "sendRichMessage", new Dictionary<string, object> { ["chat_id"] = "42" });
-    }
 }

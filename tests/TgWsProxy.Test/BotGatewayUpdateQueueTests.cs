@@ -9,18 +9,12 @@ namespace TgWsProxy.Test;
 /// </summary>
 public sealed class BotGatewayUpdateQueueTests
 {
-    private static Dictionary<string, object> Update(string text)
+    private static Dictionary<string, object> Update(string text) => new()
     {
-        return new Dictionary<string, object>
-        {
-            ["message"] = new Dictionary<string, object> { ["text"] = text },
-        };
-    }
+        ["message"] = new Dictionary<string, object> { ["text"] = text },
+    };
 
-    private static long IdOf(Dictionary<string, object> update)
-    {
-        return (long)update["update_id"];
-    }
+    private static long IdOf(Dictionary<string, object> update) => (long)update["update_id"];
 
     [Fact]
     public void Enqueue_AssignsMonotonicIds_StartingFromOne()
@@ -33,7 +27,7 @@ public sealed class BotGatewayUpdateQueueTests
         var batch = queue.TakeBatch(0, 100);
 
         Assert.Equal(3, batch.Count);
-        Assert.Equal([1L, 2L, 3L], batch.Select(IdOf).ToArray());
+        Assert.Equal([1L, 2L, 3L], [.. batch.Select(IdOf)]);
         Assert.Equal(3L, queue.LastIssuedId);
     }
 
@@ -55,7 +49,7 @@ public sealed class BotGatewayUpdateQueueTests
         queue.Enqueue([first, second]);
         var batch = queue.TakeBatch(0, 10);
 
-        Assert.Equal([1L, 2L], batch.Select(IdOf).ToArray());
+        Assert.Equal([1L, 2L], [.. batch.Select(IdOf)]);
         Assert.Equal(900, (int)((Dictionary<string, object>)batch[0]["message"])["message_id"]);
         Assert.Equal(7, (int)((Dictionary<string, object>)batch[1]["message"])["message_id"]);
     }
@@ -67,14 +61,14 @@ public sealed class BotGatewayUpdateQueueTests
         queue.Enqueue([Update("a"), Update("b"), Update("c"), Update("d"), Update("e")]);
 
         var firstCall = queue.TakeBatch(0, 2);
-        Assert.Equal([1L, 2L], firstCall.Select(IdOf).ToArray());
+        Assert.Equal([1L, 2L], [.. firstCall.Select(IdOf)]);
 
         // Клиент подтверждает полученное и просит следующую порцию.
         var offset = IdOf(firstCall[^1]) + 1;
         queue.Acknowledge(offset, 0);
         var secondCall = queue.TakeBatch(offset, 2);
 
-        Assert.Equal([3L, 4L], secondCall.Select(IdOf).ToArray());
+        Assert.Equal([3L, 4L], [.. secondCall.Select(IdOf)]);
     }
 
     [Fact]
@@ -136,13 +130,10 @@ public sealed class BotGatewayUpdateQueueTests
         Assert.Equal(10_005L, IdOf(batch[^1]));
     }
 
-    private static Dictionary<string, object> CallbackUpdate(string data)
+    private static Dictionary<string, object> CallbackUpdate(string data) => new()
     {
-        return new Dictionary<string, object>
-        {
-            ["callback_query"] = new Dictionary<string, object> { ["data"] = data },
-        };
-    }
+        ["callback_query"] = new Dictionary<string, object> { ["data"] = data },
+    };
 
     [Fact]
     public void TakeBatch_SkipsNotAllowedUpdates_ButKeepsThemForLaterCalls()

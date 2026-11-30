@@ -8,8 +8,8 @@ namespace TgWsProxy.Test;
 /// </summary>
 public class BotGatewayMarkdownTests
 {
-    private static (string Text, MtProtoTL.MessageEntity[] Entities) Parse(string text, string parseMode) =>
-        BotGateway.ResolveTextAndEntities(new Dictionary<string, object> { ["parse_mode"] = parseMode }, text);
+    private static (string Text, MtProtoTL.MessageEntity[] Entities) Parse(string text, string parseMode)
+        => BotGateway.ResolveTextAndEntities(new Dictionary<string, object> { ["parse_mode"] = parseMode }, text);
 
     [Fact]
     public void MarkdownV2_ParsesBold()
