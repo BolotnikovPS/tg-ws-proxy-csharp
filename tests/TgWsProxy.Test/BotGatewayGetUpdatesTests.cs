@@ -110,6 +110,45 @@ public class BotGatewayGetUpdatesTests
     }
 
     [Fact]
+    public void BuildMessage_MapsFromPeer_WhenIncomingPrivateHasNoFromId()
+    {
+        // В приватном чате Telegram не шлёт from_id (избыточен с peer_id): у входящего
+        // сообщения нет ни has_from_id, ни out. Отправитель тогда — peer_id.user_id,
+        // и from.id обязан присутствовать, как в настоящем Bot API.
+        var msg = new MtProtoTL.Message
+        {
+            id = 10,
+            flags = 0,
+            peer_id = new MtProtoTL.PeerUser { user_id = 999 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "hi",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], null);
+        var from = (Dictionary<string, object>)built["from"];
+        Assert.Equal(999L, (long)from["id"]);
+        Assert.False((bool)from["is_bot"]);
+    }
+
+    [Fact]
+    public void BuildMessage_OmitsFrom_WhenOutgoingHasNoFromId()
+    {
+        // Исходящее сообщение без from_id: peer_id — это получатель, а не отправитель,
+        // поэтому from из peer_id строить нельзя.
+        var msg = new MtProtoTL.Message
+        {
+            id = 11,
+            flags = MtProtoTL.Message.Flags.out_,
+            peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "echo",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], null);
+        Assert.False(built.ContainsKey("from"));
+    }
+
+    [Fact]
     public void BuildUpdates_SkipsEmpty_AndKeepsMessageOrder()
     {
         var m2 = new MtProtoTL.Message { id = 2, date = DateTime.UnixEpoch, message = "two", peer_id = null };

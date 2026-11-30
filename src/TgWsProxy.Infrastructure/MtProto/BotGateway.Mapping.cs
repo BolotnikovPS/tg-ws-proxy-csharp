@@ -63,16 +63,27 @@ public sealed partial class BotGateway
             }
         }
 
+        // id отправителя: в общем случае лежит в from_id.user_id. Но в приватном чате Telegram
+        // не шлёт from_id (он избыточен с peer_id), поэтому у входящего сообщения флаг has_from_id
+        // не выставлен — тогда отправитель это peer_id (PeerUser). Настоящий Bot API всегда отдаёт
+        // from.id, поэтому при неизвестном профиле даём минимальный {id, is_bot}, а не опускаем from.
+        long? senderId = null;
         if (m.flags.HasFlag(Message.Flags.has_from_id) && m.from_id is PeerUser fromUser)
         {
-            // id отправителя всегда лежит в from_id.user_id, даже если в users его нет:
-            // userEmpty → ReadTLDictionary кладёт null. Настоящий Bot API всегда отдаёт from.id,
-            // поэтому при неизвестном профиле даём минимальный {id, is_bot}, а не опускаем from.
-            message["from"] = users != null && users.TryGetValue(fromUser.user_id, out var u) && u is User sender
+            senderId = fromUser.user_id;
+        }
+        else if (!m.flags.HasFlag(Message.Flags.out_) && m.peer_id is PeerUser peerUser)
+        {
+            senderId = peerUser.user_id;
+        }
+
+        if (senderId is long sid)
+        {
+            message["from"] = users != null && users.TryGetValue(sid, out var u) && u is User sender
                 ? BuildUser(sender)
                 : new Dictionary<string, object>
                 {
-                    ["id"] = fromUser.user_id,
+                    ["id"] = sid,
                     ["is_bot"] = false,
                 };
         }
