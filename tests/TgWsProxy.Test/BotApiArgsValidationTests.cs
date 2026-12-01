@@ -74,6 +74,10 @@ public class BotApiArgsValidationTests
     [InlineData("HTML")]
     [InlineData("Markdown")]
     [InlineData("MarkdownV2")]
+    [InlineData("Html")]
+    [InlineData("html")]
+    [InlineData("markdown")]
+    [InlineData("markdownv2")]
     [InlineData("")]
     public void SupportedParseMode_Passes(string parseMode) => BotGateway.ValidateArgsBeforeNetwork("sendMessage", Args(("chat_id", "42"), ("parse_mode", parseMode)));
 

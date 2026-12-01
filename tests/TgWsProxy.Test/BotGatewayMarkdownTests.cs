@@ -241,14 +241,30 @@ public class BotGatewayMarkdownTests
 
     [Theory]
     [InlineData("MarkdownV3")]
-    [InlineData("markdown")]
     [InlineData("HTML5")]
+    [InlineData("Nope")]
     public void ParseMode_UnknownModeThrows400(string parseMode)
     {
         var exception = Assert.Throws<BotGatewayException>(() => Parse("x", parseMode));
 
         Assert.Equal(400, exception.ErrorCode);
         Assert.Contains("unknown parse_mode", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Html", "<b>x</b>", "x", "Bold:0:1")]
+    [InlineData("html", "<b>x</b>", "x", "Bold:0:1")]
+    [InlineData("HTML", "<b>x</b>", "x", "Bold:0:1")]
+    [InlineData("markdown", "*x*", "x", "Bold:0:1")]
+    [InlineData("MarkDown", "*x*", "x", "Bold:0:1")]
+    [InlineData("markdownv2", "||x||", "x", "Spoiler:0:1")]
+    [InlineData("Markdownv2", "||x||", "x", "Spoiler:0:1")]
+    public void ParseMode_IsCaseInsensitive(string parseMode, string input, string expectedText, string expectedEntity)
+    {
+        var (text, entities) = Parse(input, parseMode);
+
+        Assert.Equal(expectedText, text);
+        Assert.Equal(expectedEntity, Describe(Assert.Single(entities)));
     }
 
     /// <summary>Краткое описание сущности для сравнения списков: тип, offset, length.</summary>

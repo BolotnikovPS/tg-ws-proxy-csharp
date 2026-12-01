@@ -28,12 +28,13 @@ public sealed partial class BotGateway
 
     private static (string Text, MessageEntity[] Entities) ApplyParseMode(string text, string parseMode)
     {
-        if (string.IsNullOrWhiteSpace(parseMode))
+        var mode = NormalizeParseMode(parseMode);
+        if (mode == null)
         {
             return (text, null);
         }
 
-        return parseMode switch
+        return mode switch
         {
             "HTML" => ParseHtml(text ?? ""),
             "Markdown" => ParseMarkdown(text ?? "", v2: false),

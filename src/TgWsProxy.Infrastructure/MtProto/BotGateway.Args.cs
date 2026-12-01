@@ -309,13 +309,38 @@ public sealed partial class BotGateway
     /// <summary>
     /// Проверяет только значение <c>parse_mode</c>, без построения сущностей. Все три режима
     /// Bot API разбираются локально (<c>HTML</c>, <c>Markdown</c>, <c>MarkdownV2</c>), поэтому
-    /// проверка сводится к списку известных значений.
+    /// проверка сводится к списку известных значений (регистр не учитывается).
     /// </summary>
     private static void ValidateParseModeValue(string parseMode)
+        => NormalizeParseMode(parseMode);
+
+    /// <summary>
+    /// Канонизирует <c>parse_mode</c> Bot API. Реальный Bot API не различает регистр
+    /// (<c>Html</c>, <c>html</c> и <c>HTML</c> — одно и то же), а клиентские пакеты шлют
+    /// именно <c>Html</c>/<c>Markdown</c>/<c>MarkdownV2</c> (например <c>ParseMode.Html</c>
+    /// из Telegram.Bot). Пустое значение → <c>null</c> (режим не задан); неизвестное — 400.
+    /// </summary>
+    private static string NormalizeParseMode(string parseMode)
     {
-        if (string.IsNullOrWhiteSpace(parseMode) || parseMode is "HTML" or "Markdown" or "MarkdownV2")
+        if (string.IsNullOrWhiteSpace(parseMode))
         {
-            return;
+            return null;
+        }
+
+        var value = parseMode.Trim();
+        if (value.Equals("HTML", StringComparison.OrdinalIgnoreCase))
+        {
+            return "HTML";
+        }
+
+        if (value.Equals("Markdown", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Markdown";
+        }
+
+        if (value.Equals("MarkdownV2", StringComparison.OrdinalIgnoreCase))
+        {
+            return "MarkdownV2";
         }
 
         throw new BotGatewayException(400, $"unknown parse_mode '{parseMode}'");
