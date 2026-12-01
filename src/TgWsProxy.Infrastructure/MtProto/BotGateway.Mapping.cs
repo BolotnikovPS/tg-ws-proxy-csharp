@@ -58,19 +58,29 @@ public sealed partial class BotGateway
                     message["photo"] = BuildPhotoSizes(photo);
                     break;
                 case MessageMediaDocument { document: Document doc }:
-                    message["document"] = BuildDocument(doc);
+                    AppendDocumentMedia(message, doc);
                     break;
             }
         }
 
         // id отправителя: в общем случае лежит в from_id.user_id. Но в приватном чате Telegram
         // не шлёт from_id (он избыточен с peer_id), поэтому у входящего сообщения флаг has_from_id
-        // не выставлен — тогда отправитель это peer_id (PeerUser). Настоящий Bot API всегда отдаёт
+        // не выставлен — тогда отправитель это peer_id (PeerUser). Сообщения «от имени чата»
+        // (пост канала, анонимный админ группы) приходят с from_id = PeerChannel/PeerChat — их
+        // настоящий Bot API отдаёт в sender_chat, а не в from. Настоящий Bot API всегда отдаёт
         // from.id, поэтому при неизвестном профиле даём минимальный {id, is_bot}, а не опускаем from.
         long? senderId = null;
-        if (m.flags.HasFlag(Message.Flags.has_from_id) && m.from_id is PeerUser fromUser)
+        if (m.flags.HasFlag(Message.Flags.has_from_id))
         {
-            senderId = fromUser.user_id;
+            switch (m.from_id)
+            {
+                case PeerUser fromUser:
+                    senderId = fromUser.user_id;
+                    break;
+                case PeerChannel or PeerChat:
+                    message["sender_chat"] = BuildChat(m.from_id, chats, users);
+                    break;
+            }
         }
         else if (!m.flags.HasFlag(Message.Flags.out_) && m.peer_id is PeerUser peerUser)
         {
@@ -79,7 +89,20 @@ public sealed partial class BotGateway
 
         if (senderId is long sid)
         {
-            message["from"] = users != null && users.TryGetValue(sid, out var u) && u is User sender
+            // Профиль ищется сначала в словаре апдейта (там он актуален), затем в кэше _userProfile:
+            // иначе ранее встреченный бот/пользователь получит ложный is_bot=false.
+            User sender = null;
+            if (users != null && users.TryGetValue(sid, out var senderCandidate))
+            {
+                sender = senderCandidate as User;
+            }
+
+            if (sender == null)
+            {
+                _userProfile.TryGetValue(sid, out sender);
+            }
+
+            message["from"] = sender != null
                 ? BuildUser(sender)
                 : new Dictionary<string, object>
                 {
@@ -88,7 +111,14 @@ public sealed partial class BotGateway
                 };
         }
 
-        var chat = BuildChat(m.peer_id, chats);
+        // Подпись автора поста канала (или звание анонимного админа супергруппы): Bot API отдаёт
+        // её в author_signature, MTProto — в Message.post_author под флагом has_post_author.
+        if (m.flags.HasFlag(Message.Flags.has_post_author) && !string.IsNullOrEmpty(m.post_author))
+        {
+            message["author_signature"] = m.post_author;
+        }
+
+        var chat = BuildChat(m.peer_id, chats, users);
         if (chat != null)
         {
             message["chat"] = chat;
@@ -136,6 +166,37 @@ public sealed partial class BotGateway
             message["views"] = m.views;
         }
 
+        // Сообщение сгенерировано inline-ботом: Bot API отдаёт этого бота в via_bot.
+        // Профиль ищется как для from (сначала словарь апдейта, затем кэш); не найден —
+        // минимальный {id, is_bot: true}, потому что via_bot_id всегда принадлежит боту.
+        if (m.flags.HasFlag(Message.Flags.has_via_bot_id) && m.via_bot_id != 0)
+        {
+            User viaBot = null;
+            if (users != null && users.TryGetValue(m.via_bot_id, out var viaCandidate))
+            {
+                viaBot = viaCandidate as User;
+            }
+
+            if (viaBot == null)
+            {
+                _userProfile.TryGetValue(m.via_bot_id, out viaBot);
+            }
+
+            message["via_bot"] = viaBot != null
+                ? BuildUser(viaBot)
+                : new Dictionary<string, object>
+                {
+                    ["id"] = m.via_bot_id,
+                    ["is_bot"] = true,
+                };
+        }
+
+        // Защита контента (нельзя пересылать/сохранять медиа): MTProto Message.noforwards.
+        if (m.flags.HasFlag(Message.Flags.noforwards))
+        {
+            message["has_protected_content"] = true;
+        }
+
         // Альбом (media group): grouped_id — общий идентификатор нескольких сообщений,
         // отправленных одним sendMediaGroup. В Bot API это строка media_group_id, по ней
         // клиент собирает альбом; без неё элементы приходят как отдельные сообщения.
@@ -179,7 +240,7 @@ public sealed partial class BotGateway
             // Ответ в discussion-треде может указывать на другой чат (reply_to_peer_id).
             var replyChat = BuildChat(
                 reply.flags.HasFlag(MessageReplyHeader.Flags.has_reply_to_peer_id) ? reply.reply_to_peer_id : peer,
-                chats);
+                chats, users);
             if (replyChat != null)
             {
                 stub["chat"] = replyChat;
@@ -363,29 +424,84 @@ public sealed partial class BotGateway
         return list;
     }
 
-    /// <summary>Минимальный Bot API chat {id, type} по типу пира; channel различает supergroup по megagroup-флагу.</summary>
+    /// <summary>Bot API chat {id, type} по типу пира; channel различает supergroup по megagroup-флагу, для групп/каналов добавляется title/username.</summary>
     internal static Dictionary<string, object> BuildChat(
         Peer peer,
-        IReadOnlyDictionary<long, ChatBase> chats)
+        IReadOnlyDictionary<long, ChatBase> chats,
+        IReadOnlyDictionary<long, User> users = null)
     {
         switch (peer)
         {
             case PeerUser pu:
-                return new Dictionary<string, object> { ["id"] = pu.user_id, ["type"] = "private" };
+                var privateChat = new Dictionary<string, object> { ["id"] = pu.user_id, ["type"] = "private" };
+
+                // Настоящий Bot API отдаёт в Chat приватного диалога профиль собеседника
+                // (first_name/last_name/username), а не только {id, type}. Профиль лежит в users —
+                // том же словаре, откуда берётся from, поэтому заполняем его здесь.
+                if (users != null && users.TryGetValue(pu.user_id, out var puUser) && puUser is User u)
+                {
+                    var profile = BuildUser(u);
+                    foreach (var field in new[] { "first_name", "last_name", "username" })
+                    {
+                        if (profile.TryGetValue(field, out var value))
+                        {
+                            privateChat[field] = value;
+                        }
+                    }
+                }
+
+                return privateChat;
             case PeerChat pc:
-                return new Dictionary<string, object> { ["id"] = pc.chat_id, ["type"] = "group" };
+                // Bot API id базового чата отрицательный (-chat_id), чтобы round-trip работал:
+                // id из апдейта принимается назад как chat_id и резолвится в тот же чат (REQ-TB-24).
+                var groupChat = new Dictionary<string, object> { ["id"] = -pc.chat_id, ["type"] = "group" };
+
+                // Настоящий Bot API всегда отдаёт title группы: без него бот не может назвать
+                // чат, из которого пришло сообщение. Заголовок уже лежит в chats (Chat.title
+                // обязателен в схеме layer 229), поэтому отдельных запросов не нужно.
+                if (chats != null && chats.TryGetValue(pc.chat_id, out var group) && !string.IsNullOrEmpty(group?.Title))
+                {
+                    groupChat["title"] = group.Title;
+                }
+
+                return groupChat;
             case PeerChannel pch:
                 var type = "channel";
+                Channel channel = null;
                 if (chats != null && chats.TryGetValue(pch.channel_id, out var c) && c is Channel ch)
                 {
                     RememberChannelAccessHash(ch);
+                    channel = ch;
                     if (ch.flags.HasFlag(Channel.Flags.megagroup))
                     {
                         type = "supergroup";
                     }
                 }
 
-                return new Dictionary<string, object> { ["id"] = pch.channel_id, ["type"] = type };
+                // Bot API id канала/супергруппы — -100… (та же форма, что у getChat): значение из
+                // апдейта принимается назад как chat_id и резолвится в тот же канал (REQ-TB-24).
+                var channelChat = new Dictionary<string, object>
+                {
+                    ["id"] = -1000000000000L - pch.channel_id,
+                    ["type"] = type,
+                };
+
+                // title обязателен и для канала, и для супергруппы; username отдаётся только
+                // при выставленном флаге has_username (публичная ссылка может отсутствовать).
+                if (channel != null)
+                {
+                    if (!string.IsNullOrEmpty(channel.Title))
+                    {
+                        channelChat["title"] = channel.Title;
+                    }
+
+                    if (channel.flags.HasFlag(Channel.Flags.has_username) && !string.IsNullOrEmpty(channel.username))
+                    {
+                        channelChat["username"] = channel.username;
+                    }
+                }
+
+                return channelChat;
             default:
                 return null;
         }
@@ -479,6 +595,189 @@ public sealed partial class BotGateway
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Кладёт в <paramref name="message"/> объект медиа, соответствующий типу документа Bot API.
+    /// В MTProto любое не-фото медиа — это <c>MessageMediaDocument</c>, а его вид различается
+    /// только по <see cref="Document.attributes"/> (video/animation/audio/voice/video_note/sticker).
+    /// Без этого видео/голосовые/стикеры отдавались бы как <c>document</c>.
+    /// </summary>
+    internal static void AppendDocumentMedia(Dictionary<string, object> message, Document doc)
+    {
+        var fileId = EncodeInputDocument(doc.id, doc.access_hash, doc.dc_id, doc.file_reference);
+        var uniqueId = BuildFileUniqueId(5, doc.id);
+        var mimeType = doc.mime_type ?? string.Empty;
+        var fileSize = doc.size;
+
+        string fileName = null;
+        int? width = null;
+        int? height = null;
+        if (doc.attributes != null)
+        {
+            foreach (var a in doc.attributes)
+            {
+                switch (a)
+                {
+                    case DocumentAttributeFilename fna when !string.IsNullOrEmpty(fna.file_name):
+                        fileName = fna.file_name;
+                        break;
+                    case DocumentAttributeImageSize isz:
+                        width = isz.w;
+                        height = isz.h;
+                        break;
+                }
+            }
+        }
+
+        var attributes = doc.attributes ?? [];
+        foreach (var a in attributes)
+        {
+            switch (a)
+            {
+                case DocumentAttributeSticker sticker:
+                    message["sticker"] = BuildSticker(fileId, uniqueId, fileSize, mimeType, sticker, width, height);
+                    return;
+                case DocumentAttributeCustomEmoji emoji:
+                    message["sticker"] = BuildSticker(fileId, uniqueId, fileSize, mimeType, emoji, width, height, customEmoji: true);
+                    return;
+                case DocumentAttributeVideo video when video.flags.HasFlag(DocumentAttributeVideo.Flags.round_message):
+                    message["video_note"] = new Dictionary<string, object>
+                    {
+                        ["file_id"] = fileId,
+                        ["file_unique_id"] = uniqueId,
+                        ["length"] = video.w,
+                        ["duration"] = (int)Math.Round(video.duration, MidpointRounding.AwayFromZero),
+                        ["file_size"] = fileSize,
+                    };
+                    return;
+                case DocumentAttributeVideo video:
+                    var v = new Dictionary<string, object>
+                    {
+                        ["file_id"] = fileId,
+                        ["file_unique_id"] = uniqueId,
+                        ["width"] = video.w,
+                        ["height"] = video.h,
+                        ["duration"] = (int)Math.Round(video.duration, MidpointRounding.AwayFromZero),
+                        ["mime_type"] = mimeType,
+                        ["file_size"] = fileSize,
+                    };
+                    if (fileName != null)
+                    {
+                        v["file_name"] = fileName;
+                    }
+
+                    message["video"] = v;
+                    return;
+                case DocumentAttributeAnimated:
+                    var animation = new Dictionary<string, object>
+                    {
+                        ["file_id"] = fileId,
+                        ["file_unique_id"] = uniqueId,
+                        ["mime_type"] = mimeType,
+                        ["file_size"] = fileSize,
+                    };
+                    if (width is int aw)
+                    {
+                        animation["width"] = aw;
+                        animation["height"] = height;
+                    }
+
+                    if (fileName != null)
+                    {
+                        animation["file_name"] = fileName;
+                    }
+
+                    message["animation"] = animation;
+                    return;
+                case DocumentAttributeAudio audio when audio.flags.HasFlag(DocumentAttributeAudio.Flags.voice):
+                    message["voice"] = new Dictionary<string, object>
+                    {
+                        ["file_id"] = fileId,
+                        ["file_unique_id"] = uniqueId,
+                        ["duration"] = audio.duration,
+                        ["mime_type"] = mimeType,
+                        ["file_size"] = fileSize,
+                    };
+                    return;
+                case DocumentAttributeAudio audio:
+                    var aud = new Dictionary<string, object>
+                    {
+                        ["file_id"] = fileId,
+                        ["file_unique_id"] = uniqueId,
+                        ["duration"] = audio.duration,
+                        ["mime_type"] = mimeType,
+                        ["file_size"] = fileSize,
+                    };
+                    if (audio.flags.HasFlag(DocumentAttributeAudio.Flags.has_performer))
+                    {
+                        aud["performer"] = audio.performer;
+                    }
+
+                    if (audio.flags.HasFlag(DocumentAttributeAudio.Flags.has_title))
+                    {
+                        aud["title"] = audio.title;
+                    }
+
+                    if (fileName != null)
+                    {
+                        aud["file_name"] = fileName;
+                    }
+
+                    message["audio"] = aud;
+                    return;
+            }
+        }
+
+        // Нет определяющего атрибута (или неизвестный вид) — обычный документ.
+        message["document"] = BuildDocument(doc);
+    }
+
+    /// <summary>Собирает Bot API <c>Sticker</c> из <see cref="DocumentAttributeSticker"/> или <see cref="DocumentAttributeCustomEmoji"/>.</summary>
+    private static Dictionary<string, object> BuildSticker(
+        string fileId,
+        string uniqueId,
+        long fileSize,
+        string mimeType,
+        object attr,
+        int? width,
+        int? height,
+        bool customEmoji = false)
+    {
+        var sticker = new Dictionary<string, object>
+        {
+            ["file_id"] = fileId,
+            ["file_unique_id"] = uniqueId,
+            ["is_animated"] = mimeType == "application/x-tgsticker",
+            ["is_video"] = mimeType == "video/webm",
+            ["file_size"] = fileSize,
+        };
+
+        if (width is int w)
+        {
+            sticker["width"] = w;
+            sticker["height"] = height;
+        }
+
+        string alt = null;
+        bool mask = false;
+        if (attr is DocumentAttributeSticker s)
+        {
+            alt = s.alt;
+            mask = s.flags.HasFlag(DocumentAttributeSticker.Flags.mask);
+        }
+        else if (attr is DocumentAttributeCustomEmoji e)
+        {
+            alt = e.alt;
+        }
+
+        sticker["type"] = customEmoji ? "custom_emoji" : mask ? "mask" : "regular";
+        if (!string.IsNullOrEmpty(alt))
+        {
+            sticker["emoji"] = alt;
+        }
+
+        return sticker;
     }
 
     /// <summary>Извлекает отредактированное сообщение из результата messages.editMessage; null — изменений не было.</summary>
@@ -577,13 +876,14 @@ public sealed partial class BotGateway
             case UpdateShortMessage m:
                 {
                     var msg = BuildSimpleMessage(m.id, m.date, m.message, self);
-                    msg["chat"] = new Dictionary<string, object> { ["id"] = m.user_id, ["type"] = "private" };
+                    msg["chat"] = BuildPrivateChat(m.user_id);
                     return msg;
                 }
             case UpdateShortChatMessage m:
                 {
                     var msg = BuildSimpleMessage(m.id, m.date, m.message, self);
-                    msg["chat"] = new Dictionary<string, object> { ["id"] = m.chat_id, ["type"] = "group" };
+                    // Bot API id базового чата отрицательный — та же форма, что в BuildChat.
+                    msg["chat"] = new Dictionary<string, object> { ["id"] = -m.chat_id, ["type"] = "group" };
                     return msg;
                 }
             case Updates u:
@@ -648,13 +948,87 @@ public sealed partial class BotGateway
         return msg;
     }
 
-    /// <summary>Bot API chat {id, type} по InputPeer цели отправки (для sendMessage).</summary>
+    /// <summary>
+    /// Bot API chat по InputPeer цели отправки (для sendMessage/forwardMessages). Форма <c>id</c> — как у
+    /// <see cref="BuildChat"/> и <c>getChat</c>: пользователь положительный, базовый чат <c>-chat_id</c>,
+    /// канал/супергруппа <c>-100…</c>. В ответе MTProto-метода профиля собеседника и названия канала нет,
+    /// поэтому они берутся из кэшей, накопленных при обработке updates/результатов.
+    /// </summary>
     internal static Dictionary<string, object> BuildSentChat(InputPeer target, long selfId) => target switch
     {
-        InputPeerUser u => new Dictionary<string, object> { ["id"] = u.user_id, ["type"] = "private" },
-        InputPeerChat c => new Dictionary<string, object> { ["id"] = c.chat_id, ["type"] = "group" },
-        InputPeerChannel ch => new Dictionary<string, object> { ["id"] = ch.channel_id, ["type"] = "channel" },
-        InputPeerSelf => new Dictionary<string, object> { ["id"] = selfId, ["type"] = "private" },
+        InputPeerUser u => BuildPrivateChat(u.user_id),
+        InputPeerChat c => new Dictionary<string, object> { ["id"] = -c.chat_id, ["type"] = "group" },
+        InputPeerChannel ch => BuildSentChannelChat(ch.channel_id),
+        InputPeerSelf => BuildPrivateChat(selfId),
         _ => null,
     };
+
+    /// <summary>Bot API chat приватного диалога: {id, type: "private"} + профиль собеседника из кэша.</summary>
+    private static Dictionary<string, object> BuildPrivateChat(long userId)
+    {
+        var chat = new Dictionary<string, object> { ["id"] = userId, ["type"] = "private" };
+        if (_userProfile.TryGetValue(userId, out var user) && user != null)
+        {
+            AppendUserProfile(chat, user);
+        }
+
+        return chat;
+    }
+
+    /// <summary>
+    /// Bot API chat канала/супергруппы из кэша сведений о канале: тип по megagroup-флагу (когда канал
+    /// ещё не встречался — <c>channel</c> как наиболее безопасное значение), title и username при наличии.
+    /// </summary>
+    private static Dictionary<string, object> BuildSentChannelChat(long channelId)
+    {
+        var isMegagroup = false;
+        string title = null;
+        string userName = null;
+        if (_channelInfo.TryGetValue(channelId, out var info))
+        {
+            isMegagroup = info.IsMegagroup;
+            title = info.Title;
+            userName = info.UserName;
+        }
+
+        var chat = new Dictionary<string, object>
+        {
+            ["id"] = -1000000000000L - channelId,
+            ["type"] = isMegagroup ? "supergroup" : "channel",
+        };
+        if (!string.IsNullOrEmpty(title))
+        {
+            chat["title"] = title;
+        }
+
+        if (!string.IsNullOrEmpty(userName))
+        {
+            chat["username"] = userName;
+        }
+
+        return chat;
+    }
+
+    /// <summary>
+    /// Переносит поля профиля MTProto <c>User</c> в Bot API chat приватного диалога
+    /// (first_name/last_name/username). Флаги уважаются: при снятом флаге поле не появляется.
+    /// </summary>
+    private static void AppendUserProfile(Dictionary<string, object> chat, User user)
+    {
+        var flags = user.flags;
+        if (flags.HasFlag(User.Flags.has_first_name))
+        {
+            chat["first_name"] = user.first_name;
+        }
+
+        if (flags.HasFlag(User.Flags.has_last_name))
+        {
+            chat["last_name"] = user.last_name;
+        }
+
+        if (flags.HasFlag(User.Flags.has_username))
+        {
+            chat["username"] = user.username;
+        }
+    }
 }

@@ -257,6 +257,25 @@ rich-сообщения нет текстового тела, в ответе `t
 `has_visible_history` (MTProto-флаг описывает видимость для текущего аккаунта, а не
 для новых участников).
 
+### Что отдаёт `getChatMember`
+
+`status` выводится из `channelParticipant`:
+
+| MTProto | `status` | Дополнительно |
+| --- | --- | --- |
+| `channelParticipantCreator` | `creator` | `custom_title` из `rank` |
+| `channelParticipantAdmin` | `administrator` | `custom_title` из `rank`, `can_*` из `admin_rights` |
+| `channelParticipantBanned` + запрет `view_messages` | `kicked` | `until_date` (0 = навсегда) |
+| `channelParticipantBanned` + флаг `left` | `left` | — |
+| `channelParticipantBanned` (иначе) | `restricted` | `is_member: true`, `until_date`, `can_*` из `banned_rights` |
+| `channelParticipantLeft`, `channelParticipant` | `left` / `member` | — |
+
+Порядок проверок важен: у забаненного в супергруппе флаг `left` выставлен **всегда**,
+поэтому запрет `view_messages` проверяется первым — иначе бан отдавался бы как `left`.
+`channelParticipantBanned` в MTProto покрывает и бан, и ограничение: различить их можно
+только по составу `bannedRights` (`view_messages` — это бан). Признак `restricted`
+(человек в чате, но с урезанными правами) — отсутствие флага `left`.
+
 **Тир 3 — чаты:** `getChat`, `getChatAdministrators`, `getChatMember`,
 `getChatMemberCount`, `setChatTitle`, `setChatDescription`, `setChatPhoto`,
 `leaveChat`, `banChatMember`.
@@ -299,6 +318,24 @@ Telegram не запрашивается:
 остаётся обычным текстом (Bot API в таком случае отвечает `400`), а неизвестное
 значение `parse_mode` — это `400 unknown parse_mode '...'`.
 
+### Клавиатуры: `reply_markup`
+
+`reply_markup` принимается как JSON-объект или строка и разбирается в `ReplyMarkup`:
+
+- `inline_keyboard` → `ReplyInlineMarkup`. Типы кнопок: `callback_data`, `url`,
+  `web_app` (`{"url":…}`), `switch_inline_query`, `switch_inline_query_current_chat`
+  (флаг `same_peer`), `copy_text` (`CopyTextButton`, Bot API 7.11). Кнопка без
+  распознанного типа пропускается целиком;
+- `keyboard` → `ReplyKeyboardMarkup` (флаги `resize_keyboard`, `one_time_keyboard`,
+  `selective`, `input_field_placeholder`); reply-кнопки: `request_contact`/`request_phone`
+  → `ButtonTypeRequestPhone`, `request_location` → `ButtonTypeRequestGeoLocation`,
+  `request_poll` → `ButtonTypeRequestPoll`, `web_app` → `ButtonTypeSimpleWebView`,
+  прочее — `ButtonTypeDefault`;
+- `force_reply` → `ReplyKeyboardForceReply`; `remove_keyboard` → `ReplyKeyboardHide`.
+
+Обратно (`reply_markup` в сообщении): кнопки `buy`/`game`/`disabled`/`user_profile`/`copy`
+отдаются без параметров — виден только текст, раскладка сохраняется.
+
 ### Семантика getUpdates
 
 Апдейты читаются из `updates.getDifference` (инкрементально, через сохранённые в сессии
@@ -320,15 +357,17 @@ Telegram не запрашивается:
   `"webhooks are not supported; this gateway is long-poll only (use getUpdates)"` —
   это осознанное ограничение, а не недоделанный метод.
 - `allowed_updates` фильтрует по типу апдейта (ключ объекта). Без параметра отдаются все
-  типы. Поддерживаются `message`, `callback_query`, `inline_query`,
+  типы. Поддерживаются `message`, `edited_message`, `callback_query`, `inline_query`,
   `chosen_inline_result`. Учтите, что клиенты Bot API по умолчанию присылают
   `allowed_updates=["message"]`, поэтому `callback_query` не придёт, пока его явно не
   разрешить.
-- `callback_query` / `inline_query` / `chosen_inline_result` собираются из `other_updates`
-  того же `updates.difference`, поэтому `answerCallbackQuery` и `answerInlineQuery`
-  достижимы. `chosen_inline_result` не содержит `inline_message_id`: обратного маппинга из
-  MTProto `inputBotInlineMessageID` в непрозрачную строку Bot API нет, а редактирование
-  inline-сообщений шлюз не поддерживает.
+- `callback_query` / `inline_query` / `chosen_inline_result` / `edited_message` собираются из
+  `other_updates` того же `updates.difference`, поэтому `answerCallbackQuery` и
+  `answerInlineQuery` достижимы. `edited_message` — новая версия отредактированного
+  сообщения (`updateEditMessage`/`updateEditChannelMessage`): собственные исходящие
+  сообщения бота не доставляются, как и в `message`. `chosen_inline_result` не содержит
+  `inline_message_id`: обратного маппинга из MTProto `inputBotInlineMessageID` в непрозрачную
+  строку Bot API нет, а редактирование inline-сообщений шлюз не поддерживает.
 
 ## Соответствие версии Bot API
 
@@ -368,11 +407,34 @@ Telegram не запрашивается:
   Смещения передаются как есть: и MTProto, и Bot API считают их в UTF-16 code units.
   Сущности без аналога в Bot API (`formatted_date`, `diff_*`) при выводе пропускаются.
 - **Состав объекта `Message`** ограничен теми полями, которые шлюз умеет собрать локально:
-  `message_id`, `date`, `text`/`caption`, `from`, `chat`, `entities`/`caption_entities`,
-  `photo`, `document`, `reply_to_message`, `quote`, `message_thread_id`, `is_topic_message`,
+  `message_id`, `date`, `text`/`caption`, `from`, `chat`, `sender_chat`,
+  `author_signature`, `via_bot`, `has_protected_content`, `entities`/`caption_entities`,
+  `photo`, `document`, `video`, `video_note`, `audio`, `voice`, `animation`, `sticker`,
+  `reply_to_message`, `quote`, `message_thread_id`, `is_topic_message`,
   `forward_origin`, `edit_date`, `views`. Остальное (например, `reply_to_message` с полным
-  телом цитируемого сообщения) не запрашивается отдельно через `messages.getMessages` —
-  чтобы не тратить лишние запросы на каждый апдейт.
+  телом цитируемого сообщения) не запрашивается отдельно через `messages.getMessages` — чтобы
+  не тратить лишние запросы на каждый апдейт. `sender_chat` появляется, когда сообщение
+  отправлено «от имени чата» (`from_id` = канал/группа: пост канала, анонимный админ),
+  `author_signature` — подпись автора такого поста (`Message.post_author`), `via_bot` — бот,
+  сгенерировавший сообщение (`Message.via_bot_id`), а `has_protected_content` — защита
+  контента от пересылки (`Message.noforwards`).
+- **Вид медиа** определяется по атрибутам документа: в MTProto всё, кроме фото, приходит как
+  `messageMediaDocument`, и только `documentAttribute*` говорит, что это. Шлюз разворачивает
+  его в тот объект, который ждёт клиент: `documentAttributeVideo` → `video`,
+  с флагом `round_message` → `video_note` (`length` = ширина кадра);
+  `documentAttributeAudio` → `audio` (с `title`/`performer`), с флагом `voice` → `voice`;
+  `documentAttributeAnimated` → `animation`; `documentAttributeSticker` → `sticker`
+  (тип `regular`/`mask` по флагу `mask`), `documentAttributeCustomEmoji` → `sticker`
+  с типом `custom_emoji`; без определяющего атрибута — обычный `document`.
+  `is_animated`/`is_video` у стикера выводятся из MIME-типа (`application/x-tgsticker`,
+  `video/webm`), а не из отдельного поля. Для всех этих объектов `file_id` кодируется
+  одинаково (документный вид), поэтому `getFile` работает без дополнительных данных.
+- **Состав вложенного `chat`** (в `Message`, `forward_origin`, `sender_chat`) собирается из
+  того же словаря `chats`/`users`, что и `from`, поэтому названия чатов доступны без
+  дополнительных запросов: приватный диалог → `id`, `type: "private"` плюс профиль
+  собеседника (`first_name`/`last_name`/`username`); группа → `id`, `type: "group"`,
+  `title`; канал/супергруппа → `id`, `type` (`"channel"` либо `"supergroup"` по флагу
+  `megagroup`), `title` и `username` при выставленном флаге `has_username`.
 - **Входящие параметры reply** читаются из `reply_to_message_id`, `message_thread_id` и
   объекта `reply_parameters` (`message_id`, `quote`, `quote_entities`, `quote_position` —
   последний маппится в `quote_offset`). `allow_sending_without_reply` в MTProto аналога не

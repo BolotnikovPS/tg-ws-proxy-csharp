@@ -169,7 +169,7 @@ public class BotGatewayMessageFieldsTests
         Assert.Equal(900, (int)origin["message_id"]);
 
         var chat = Assert.IsType<Dictionary<string, object>>(origin["chat"]);
-        Assert.Equal(555L, (long)chat["id"]);
+        Assert.Equal(-1000000000000L - 555, (long)chat["id"]);
         Assert.Equal("channel", (string)chat["type"]);
     }
 
@@ -254,6 +254,232 @@ public class BotGatewayMessageFieldsTests
     }
 
     [Fact]
+    public void BuildMessage_MapsHasProtectedContent_FromNoforwards()
+    {
+        var msg = NewMessage();
+        msg.flags = MtProtoTL.Message.Flags.noforwards;
+
+        var built = BotGateway.BuildMessage(msg, null!, null);
+
+        Assert.Equal(true, built["has_protected_content"]);
+    }
+
+    [Fact]
+    public void BuildMessage_OmitsHasProtectedContent_WhenFlagAbsent()
+    {
+        var built = BotGateway.BuildMessage(NewMessage(), null!, null);
+
+        Assert.False(built.ContainsKey("has_protected_content"));
+    }
+
+    [Fact]
+    public void BuildMessage_MapsViaBot_FromViaBotId()
+    {
+        var bot = new MtProtoTL.User
+        {
+            id = 99,
+            flags = MtProtoTL.User.Flags.bot | MtProtoTL.User.Flags.has_first_name,
+            first_name = "HelperBot",
+        };
+        var users = new Dictionary<long, MtProtoTL.User> { [99] = bot };
+
+        var msg = NewMessage();
+        msg.flags = MtProtoTL.Message.Flags.has_via_bot_id;
+        msg.via_bot_id = 99;
+
+        var built = BotGateway.BuildMessage(msg, users, null);
+
+        var viaBot = Assert.IsType<Dictionary<string, object>>(built["via_bot"]);
+        Assert.Equal(99L, (long)viaBot["id"]);
+        Assert.Equal(true, viaBot["is_bot"]);
+        Assert.Equal("HelperBot", (string)viaBot["first_name"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsViaBotFallback_WhenProfileUnknown()
+    {
+        var msg = NewMessage();
+        msg.flags = MtProtoTL.Message.Flags.has_via_bot_id;
+        msg.via_bot_id = 123;
+
+        var built = BotGateway.BuildMessage(msg, null!, null);
+
+        var viaBot = Assert.IsType<Dictionary<string, object>>(built["via_bot"]);
+        Assert.Equal(123L, (long)viaBot["id"]);
+        // via_bot_id всегда принадлежит боту, поэтому фолбэк — is_bot: true.
+        Assert.Equal(true, viaBot["is_bot"]);
+    }
+
+    [Fact]
+    public void BuildMessage_OmitsViaBot_WhenFlagAbsent()
+    {
+        var built = BotGateway.BuildMessage(NewMessage(), null!, null);
+
+        Assert.False(built.ContainsKey("via_bot"));
+    }
+
+    private static MtProtoTL.Document NewDocument(params MtProtoTL.DocumentAttribute[] attributes) => new()
+    {
+        id = 500,
+        access_hash = 123_456_789,
+        dc_id = 2,
+        mime_type = "application/octet-stream",
+        size = 1024,
+        attributes = attributes,
+    };
+
+    private static Dictionary<string, object> BuildMedia(MtProtoTL.Document doc)
+    {
+        var msg = NewMessage();
+        msg.flags = MtProtoTL.Message.Flags.has_media;
+        msg.media = new MtProtoTL.MessageMediaDocument { document = doc };
+        return BotGateway.BuildMessage(msg, null!, null);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsVideo()
+    {
+        var doc = NewDocument(
+            new MtProtoTL.DocumentAttributeVideo { flags = 0, duration = 12.5, w = 640, h = 360 },
+            new MtProtoTL.DocumentAttributeFilename { file_name = "clip.mp4" });
+        doc.mime_type = "video/mp4";
+
+        var built = BuildMedia(doc);
+
+        Assert.False(built.ContainsKey("document"));
+        var video = Assert.IsType<Dictionary<string, object>>(built["video"]);
+        Assert.Equal(640, (int)video["width"]);
+        Assert.Equal(360, (int)video["height"]);
+        Assert.Equal(13, (int)video["duration"]);
+        Assert.Equal("video/mp4", (string)video["mime_type"]);
+        Assert.Equal("clip.mp4", (string)video["file_name"]);
+        Assert.Equal(1024L, (long)video["file_size"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsVideoNote()
+    {
+        var doc = NewDocument(new MtProtoTL.DocumentAttributeVideo
+        {
+            flags = MtProtoTL.DocumentAttributeVideo.Flags.round_message,
+            duration = 3,
+            w = 200,
+            h = 200,
+        });
+
+        var built = BuildMedia(doc);
+
+        Assert.False(built.ContainsKey("video"));
+        var note = Assert.IsType<Dictionary<string, object>>(built["video_note"]);
+        Assert.Equal(200, (int)note["length"]);
+        Assert.Equal(3, (int)note["duration"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsAudio()
+    {
+        var doc = NewDocument(
+            new MtProtoTL.DocumentAttributeAudio
+            {
+                flags = MtProtoTL.DocumentAttributeAudio.Flags.has_title
+                        | MtProtoTL.DocumentAttributeAudio.Flags.has_performer,
+                duration = 180,
+                title = "Song",
+                performer = "Artist",
+            },
+            new MtProtoTL.DocumentAttributeFilename { file_name = "song.mp3" });
+        doc.mime_type = "audio/mpeg";
+
+        var built = BuildMedia(doc);
+
+        var audio = Assert.IsType<Dictionary<string, object>>(built["audio"]);
+        Assert.Equal(180, (int)audio["duration"]);
+        Assert.Equal("Song", (string)audio["title"]);
+        Assert.Equal("Artist", (string)audio["performer"]);
+        Assert.Equal("song.mp3", (string)audio["file_name"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsVoice()
+    {
+        var doc = NewDocument(new MtProtoTL.DocumentAttributeAudio
+        {
+            flags = MtProtoTL.DocumentAttributeAudio.Flags.voice,
+            duration = 5,
+        });
+        doc.mime_type = "audio/ogg";
+
+        var built = BuildMedia(doc);
+
+        Assert.False(built.ContainsKey("audio"));
+        var voice = Assert.IsType<Dictionary<string, object>>(built["voice"]);
+        Assert.Equal(5, (int)voice["duration"]);
+        Assert.Equal("audio/ogg", (string)voice["mime_type"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsAnimation()
+    {
+        var doc = NewDocument(
+            new MtProtoTL.DocumentAttributeAnimated(),
+            new MtProtoTL.DocumentAttributeImageSize { w = 320, h = 200 });
+        doc.mime_type = "image/gif";
+
+        var built = BuildMedia(doc);
+
+        var animation = Assert.IsType<Dictionary<string, object>>(built["animation"]);
+        Assert.Equal(320, (int)animation["width"]);
+        Assert.Equal(200, (int)animation["height"]);
+        Assert.Equal("image/gif", (string)animation["mime_type"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsSticker()
+    {
+        var doc = NewDocument(
+            new MtProtoTL.DocumentAttributeSticker { flags = 0, alt = "😀", stickerset = null! },
+            new MtProtoTL.DocumentAttributeImageSize { w = 512, h = 512 });
+        doc.mime_type = "application/x-tgsticker";
+
+        var built = BuildMedia(doc);
+
+        var sticker = Assert.IsType<Dictionary<string, object>>(built["sticker"]);
+        Assert.Equal("regular", (string)sticker["type"]);
+        Assert.Equal("😀", (string)sticker["emoji"]);
+        Assert.Equal(512, (int)sticker["width"]);
+        Assert.Equal(512, (int)sticker["height"]);
+        Assert.Equal(true, sticker["is_animated"]);
+        Assert.Equal(false, sticker["is_video"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsCustomEmojiSticker()
+    {
+        var doc = NewDocument(new MtProtoTL.DocumentAttributeCustomEmoji { alt = "🚀", stickerset = null! });
+        doc.mime_type = "application/x-tgsticker";
+
+        var built = BuildMedia(doc);
+
+        var sticker = Assert.IsType<Dictionary<string, object>>(built["sticker"]);
+        Assert.Equal("custom_emoji", (string)sticker["type"]);
+        Assert.Equal("🚀", (string)sticker["emoji"]);
+    }
+
+    [Fact]
+    public void BuildMessage_FallsBackToDocument_WhenNoMediaAttribute()
+    {
+        var doc = NewDocument(new MtProtoTL.DocumentAttributeFilename { file_name = "file.pdf" });
+        doc.mime_type = "application/pdf";
+
+        var built = BuildMedia(doc);
+
+        Assert.True(built.ContainsKey("document"));
+        Assert.False(built.ContainsKey("video"));
+        Assert.False(built.ContainsKey("audio"));
+        Assert.False(built.ContainsKey("sticker"));
+    }
+
+    [Fact]
     public void BuildMessage_MapsInlineKeyboard()
     {
         var msg = NewMessage();
@@ -330,6 +556,37 @@ public class BotGatewayMessageFieldsTests
         var built = BotGateway.BuildMessage(msg, null!, null);
 
         Assert.False(built.ContainsKey("reply_markup"));
+    }
+
+    [Fact]
+    public void ReadReplyMarkupArg_ParsesCopyTextButton()
+    {
+        var args = new Dictionary<string, object>
+        {
+            ["reply_markup"] = """
+                {"inline_keyboard":[[{"text":"copy code","copy_text":{"text":"npm i dsh"}}]]}
+                """,
+        };
+
+        var markup = Assert.IsType<MtProtoTL.ReplyInlineMarkup>(BotGateway.ReadReplyMarkupArg(args));
+        var button = Assert.Single(Assert.Single(markup.rows).buttons);
+        var copy = Assert.IsType<MtProtoTL.InlineButtonTypeCopy>(button.type);
+        Assert.Equal("npm i dsh", copy.copy_text);
+        Assert.Equal("copy code", button.text);
+    }
+
+    [Fact]
+    public void ReadReplyMarkupArg_SkipsCopyText_WhenTextMissing()
+    {
+        var args = new Dictionary<string, object>
+        {
+            ["reply_markup"] = """
+                {"inline_keyboard":[[{"text":"no payload","copy_text":{}}]]}
+                """,
+        };
+
+        var markup = Assert.IsType<MtProtoTL.ReplyInlineMarkup>(BotGateway.ReadReplyMarkupArg(args));
+        Assert.Empty(Assert.Single(markup.rows).buttons);
     }
 
     [Fact]

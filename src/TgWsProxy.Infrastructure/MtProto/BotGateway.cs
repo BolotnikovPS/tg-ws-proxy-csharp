@@ -37,6 +37,22 @@ public sealed partial class BotGateway(BotApiConfig config, ILogger<BotGateway> 
     private static readonly ConcurrentDictionary<long, long> _channelAccessHash = new();
 
     /// <summary>
+    /// Кэш сведений о канале (channel_id → megagroup-флаг, title, username). Нужен ответам на отправку:
+    /// там есть только <see cref="InputPeerChannel"/>, а Bot API обязан различать <c>channel</c> и
+    /// <c>supergroup</c> и отдавать название чата. Заполняется там же, где кэшируется access_hash
+    /// (<see cref="Channel"/> из updates/результатов).
+    /// </summary>
+    private static readonly ConcurrentDictionary<long, (bool IsMegagroup, string Title, string UserName)> _channelInfo = new();
+
+    /// <summary>
+    /// Кэш профиля пользователя (user_id → <see cref="User"/>). Нужен ответам на отправку в приватный чат:
+    /// в настоящем Bot API <c>chat</c> такого сообщения содержит профиль собеседника, а в ответе
+    /// MTProto-метода сведений о нём нет. Хранится весь объект, а не строки, чтобы сохранить
+    /// различие между отсутствующим полем (флаг не выставлен) и пустой строкой.
+    /// </summary>
+    private static readonly ConcurrentDictionary<long, User> _userProfile = new();
+
+    /// <summary>
     /// Кэш access_hash пользователей (user_id → access_hash). Заполняется из updates/результатов RPC, где
     /// встречается <see cref="User"/> с access_hash. Нужен, чтобы реальный Bot API-контракт работал:
     /// клиент присылает только <c>chat_id</c> из update, без access_hash (в настоящем Bot API его и нет).

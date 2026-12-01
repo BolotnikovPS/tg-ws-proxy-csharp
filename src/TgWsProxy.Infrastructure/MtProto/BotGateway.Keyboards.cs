@@ -153,6 +153,7 @@ public sealed partial class BotGateway
         var switchInline = GetJsonString(b, "switch_inline_query");
         var switchInlineCurrent = GetJsonString(b, "switch_inline_query_current_chat");
         var webApp = b.TryGetProperty("web_app", out var wa) ? wa : default;
+        var copyText = b.TryGetProperty("copy_text", out var ct) ? ct : default;
 
         InlineButtonType type;
         if (callbackData != null)
@@ -174,6 +175,11 @@ public sealed partial class BotGateway
         else if (switchInlineCurrent != null)
         {
             type = new InlineButtonTypeSwitchInline { flags = InlineButtonTypeSwitchInline.Flags.same_peer, query = switchInlineCurrent };
+        }
+        else if (copyText.ValueKind == JsonValueKind.Object && GetJsonString(copyText, "text") is string copyValue and not null)
+        {
+            // Bot API 7.11: copy_text — кнопка «скопировать текст» (CopyTextButton).
+            type = new InlineButtonTypeCopy { copy_text = copyValue };
         }
         else
         {

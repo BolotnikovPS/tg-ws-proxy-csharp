@@ -352,4 +352,99 @@ public class BotGatewayChatInfoTests
 
         Assert.Empty(dto);
     }
+
+    [Fact]
+    public void ExtractChannelParticipant_ViewMessagesBan_IsKicked()
+    {
+        var p = new MtProtoTL.ChannelParticipantBanned
+        {
+            flags = MtProtoTL.ChannelParticipantBanned.Flags.left, // у забаненного тоже выставлен
+            peer = new MtProtoTL.PeerUser { user_id = 77 },
+            banned_rights = new MtProtoTL.ChatBannedRights
+            {
+                flags = MtProtoTL.ChatBannedRights.Flags.view_messages,
+                until_date = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000).UtcDateTime,
+            },
+        };
+
+        var (userId, status, _, untilDate, _) = BotGateway.ExtractChannelParticipant(p);
+
+        Assert.Equal(77, userId);
+        Assert.Equal("kicked", status);
+        Assert.Equal(1_800_000_000L, untilDate);
+    }
+
+    [Fact]
+    public void ExtractChannelParticipant_PartialBan_IsRestricted()
+    {
+        var p = new MtProtoTL.ChannelParticipantBanned
+        {
+            // Флаг left не выставлен: человек остаётся в чате, но с урезанными правами.
+            flags = 0,
+            peer = new MtProtoTL.PeerUser { user_id = 88 },
+            banned_rights = new MtProtoTL.ChatBannedRights
+            {
+                flags = MtProtoTL.ChatBannedRights.Flags.send_messages,
+                until_date = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000).UtcDateTime,
+            },
+        };
+
+        var (userId, status, _, untilDate, restricted) = BotGateway.ExtractChannelParticipant(p);
+
+        Assert.Equal(88, userId);
+        Assert.Equal("restricted", status);
+        Assert.Equal(1_700_000_000L, untilDate);
+        Assert.NotNull(restricted);
+    }
+
+    [Fact]
+    public void ExtractChannelParticipant_BannedRightsWithLeftFlag_IsLeft()
+    {
+        var p = new MtProtoTL.ChannelParticipantBanned
+        {
+            flags = MtProtoTL.ChannelParticipantBanned.Flags.left,
+            peer = new MtProtoTL.PeerUser { user_id = 99 },
+            banned_rights = new MtProtoTL.ChatBannedRights { flags = 0 },
+        };
+
+        var (userId, status, _, untilDate, restricted) = BotGateway.ExtractChannelParticipant(p);
+
+        Assert.Equal(99, userId);
+        Assert.Equal("left", status);
+        Assert.Null(untilDate);
+        Assert.Null(restricted);
+    }
+
+    [Fact]
+    public void ExtractChannelParticipant_LeftWithoutRights_IsLeft()
+    {
+        var p = new MtProtoTL.ChannelParticipantLeft
+        {
+            peer = new MtProtoTL.PeerUser { user_id = 111 },
+        };
+
+        var (userId, status, _, _, _) = BotGateway.ExtractChannelParticipant(p);
+
+        Assert.Equal(111, userId);
+        Assert.Equal("left", status);
+    }
+
+    [Fact]
+    public void ExtractChannelParticipant_Admin_IsAdministrator()
+    {
+        var p = new MtProtoTL.ChannelParticipantAdmin
+        {
+            user_id = 222,
+            flags = MtProtoTL.ChannelParticipantAdmin.Flags.has_rank,
+            rank = "mod",
+            admin_rights = new MtProtoTL.ChatAdminRights { flags = 0 },
+            date = DateTimeOffset.FromUnixTimeSeconds(1).UtcDateTime,
+        };
+
+        var (userId, status, customTitle, _, _) = BotGateway.ExtractChannelParticipant(p);
+
+        Assert.Equal(222, userId);
+        Assert.Equal("administrator", status);
+        Assert.Equal("mod", customTitle);
+    }
 }

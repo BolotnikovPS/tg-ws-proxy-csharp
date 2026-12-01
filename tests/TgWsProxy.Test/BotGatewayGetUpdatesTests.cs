@@ -13,12 +13,13 @@ public class BotGatewayGetUpdatesTests
         Assert.Equal(111L, (long)priv!["id"]);
         Assert.Equal("private", (string)priv["type"]);
 
+        // Форма id как в Bot API: базовый чат отрицательный (-chat_id), канал/супергруппа -100…
         var group = BotGateway.BuildChat(new MtProtoTL.PeerChat { chat_id = 222 }, null);
-        Assert.Equal(222L, (long)group!["id"]);
+        Assert.Equal(-222L, (long)group!["id"]);
         Assert.Equal("group", (string)group["type"]);
 
         var channel = BotGateway.BuildChat(new MtProtoTL.PeerChannel { channel_id = 333 }, null);
-        Assert.Equal(333L, (long)channel!["id"]);
+        Assert.Equal(-1000000000000L - 333, (long)channel!["id"]);
         Assert.Equal("channel", (string)channel["type"]);
 
         Assert.Null(BotGateway.BuildChat(null!, null));
@@ -48,6 +49,58 @@ public class BotGatewayGetUpdatesTests
 
         var built = BotGateway.BuildChat(peer, chats);
         Assert.Equal("channel", (string)built!["type"]);
+    }
+
+    [Fact]
+    public void BuildChat_GroupCarriesTitle()
+    {
+        var group = new MtProtoTL.Chat { id = 555, title = "Рабочая группа" };
+        var chats = new Dictionary<long, MtProtoTL.ChatBase> { [555] = group };
+
+        var built = BotGateway.BuildChat(new MtProtoTL.PeerChat { chat_id = 555 }, chats)!;
+
+        Assert.Equal("group", (string)built["type"]);
+        Assert.Equal("Рабочая группа", (string)built["title"]);
+    }
+
+    [Fact]
+    public void BuildChat_ChannelCarriesTitleAndUsername()
+    {
+        var channel = new MtProtoTL.Channel
+        {
+            id = 666,
+            title = "Новости",
+            username = "news_channel",
+            flags = MtProtoTL.Channel.Flags.broadcast | MtProtoTL.Channel.Flags.has_username,
+        };
+        var chats = new Dictionary<long, MtProtoTL.ChatBase> { [666] = channel };
+
+        var built = BotGateway.BuildChat(new MtProtoTL.PeerChannel { channel_id = 666 }, chats)!;
+
+        Assert.Equal("channel", (string)built["type"]);
+        Assert.Equal("Новости", (string)built["title"]);
+        Assert.Equal("news_channel", (string)built["username"]);
+    }
+
+    [Fact]
+    public void BuildChat_SupergroupKeepsTypeAndTitleButOmitsUsernameFlag()
+    {
+        var supergroup = new MtProtoTL.Channel
+        {
+            id = 777,
+            title = "Флудилка",
+            username = "chatter",
+            flags = MtProtoTL.Channel.Flags.megagroup,
+        };
+        var chats = new Dictionary<long, MtProtoTL.ChatBase> { [777] = supergroup };
+
+        var built = BotGateway.BuildChat(new MtProtoTL.PeerChannel { channel_id = 777 }, chats)!;
+
+        Assert.Equal("supergroup", (string)built["type"]);
+        Assert.Equal("Флудилка", (string)built["title"]);
+
+        // username без флага has_username не выставляется, даже если поле заполнено.
+        Assert.False(built.ContainsKey("username"));
     }
 
     [Fact]
@@ -149,6 +202,138 @@ public class BotGatewayGetUpdatesTests
     }
 
     [Fact]
+    public void BuildMessage_MapsSenderChat_ForChannelPost()
+    {
+        // Пост в канале приходит с from_id = PeerChannel: настоящий Bot API отдаёт его
+        // в sender_chat, а from (пользователя) в таком сообщении нет.
+        var channel = new MtProtoTL.Channel { id = 888, title = "Канал", flags = MtProtoTL.Channel.Flags.broadcast };
+        var chats = new Dictionary<long, MtProtoTL.ChatBase> { [888] = channel };
+        var msg = new MtProtoTL.Message
+        {
+            id = 12,
+            flags = MtProtoTL.Message.Flags.has_from_id,
+            from_id = new MtProtoTL.PeerChannel { channel_id = 888 },
+            peer_id = new MtProtoTL.PeerChannel { channel_id = 888 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "post",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], chats);
+
+        Assert.False(built.ContainsKey("from"));
+
+        var senderChat = Assert.IsType<Dictionary<string, object>>(built["sender_chat"]);
+        Assert.Equal(-1000000000000L - 888, (long)senderChat["id"]);
+        Assert.Equal("channel", (string)senderChat["type"]);
+        Assert.Equal("Канал", (string)senderChat["title"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsSenderChat_ForAnonymousGroupAdmin()
+    {
+        // Сообщение от анонимного админа группы: from_id = PeerChat, peer_id — сама группа.
+        var group = new MtProtoTL.Chat { id = 999, title = "Группа" };
+        var chats = new Dictionary<long, MtProtoTL.ChatBase> { [999] = group };
+        var msg = new MtProtoTL.Message
+        {
+            id = 13,
+            flags = MtProtoTL.Message.Flags.has_from_id,
+            from_id = new MtProtoTL.PeerChat { chat_id = 999 },
+            peer_id = new MtProtoTL.PeerChat { chat_id = 999 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "anon",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], chats);
+
+        Assert.False(built.ContainsKey("from"));
+
+        var senderChat = Assert.IsType<Dictionary<string, object>>(built["sender_chat"]);
+        Assert.Equal(-999L, (long)senderChat["id"]);
+        Assert.Equal("group", (string)senderChat["type"]);
+        Assert.Equal("Группа", (string)senderChat["title"]);
+    }
+
+    [Fact]
+    public void BuildMessage_MapsAuthorSignature_FromPostAuthor()
+    {
+        // Подпись автора поста канала (post_author) — это Bot API author_signature.
+        var msg = new MtProtoTL.Message
+        {
+            id = 14,
+            flags = MtProtoTL.Message.Flags.has_post_author,
+            post_author = "Редактор",
+            peer_id = new MtProtoTL.PeerChannel { channel_id = 888 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "signed",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], null);
+
+        Assert.Equal("Редактор", (string)built["author_signature"]);
+    }
+
+    [Fact]
+    public void BuildMessage_OmitsAuthorSignature_WhenPostAuthorEmpty()
+    {
+        var msg = new MtProtoTL.Message
+        {
+            id = 15,
+            flags = MtProtoTL.Message.Flags.has_post_author,
+            post_author = string.Empty,
+            peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "plain",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], null);
+
+        Assert.False(built.ContainsKey("author_signature"));
+    }
+
+    [Fact]
+    public void BuildMessage_ResolvesFromProfileFromCache_SoIsBotIsTrue()
+    {
+        // Профиль отправителя может не попасть в users конкретного апдейта (например, пришёл
+        // в предыдущем). Тогда is_bot обязан браться из кэша _userProfile, иначе бот выглядит
+        // человеком. Кэш наполняется через BuildUpdates.
+        var bot = new MtProtoTL.User
+        {
+            id = 424242,
+            flags = MtProtoTL.User.Flags.bot | MtProtoTL.User.Flags.has_first_name,
+            first_name = "EchoBot",
+        };
+        var seed = new MtProtoTL.Message
+        {
+            id = 16,
+            flags = MtProtoTL.Message.Flags.has_from_id,
+            from_id = new MtProtoTL.PeerUser { user_id = 424242 },
+            peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "seed",
+        };
+        BotGateway.BuildUpdates([seed], new Dictionary<long, MtProtoTL.User> { [424242] = bot }, null);
+
+        // Тот же отправитель, но без users в этом апдейте — профиль должен прийти из кэша.
+        var msg = new MtProtoTL.Message
+        {
+            id = 17,
+            flags = MtProtoTL.Message.Flags.has_from_id,
+            from_id = new MtProtoTL.PeerUser { user_id = 424242 },
+            peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+            date = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            message = "later",
+        };
+
+        var built = BotGateway.BuildMessage(msg, [], null);
+
+        var from = Assert.IsType<Dictionary<string, object>>(built["from"]);
+        Assert.Equal(424242L, (long)from["id"]);
+        Assert.True((bool)from["is_bot"]);
+        Assert.Equal("EchoBot", (string)from["first_name"]);
+    }
+
+    [Fact]
     public void BuildUpdates_SkipsEmpty_AndKeepsMessageOrder()
     {
         var m2 = new MtProtoTL.Message { id = 2, date = DateTime.UnixEpoch, message = "two", peer_id = null };
@@ -164,6 +349,52 @@ public class BotGatewayGetUpdatesTests
 
         Assert.Equal("five", (string)((Dictionary<string, object>)result[0]["message"])["text"]);
         Assert.Equal("two", (string)((Dictionary<string, object>)result[1]["message"])["text"]);
+    }
+
+    [Fact]
+    public void BuildUpdates_SkipsOwnOutgoingMessages()
+    {
+        // Собственные исходящие сообщения бота (флаг out_) не должны приходить в getUpdates:
+        // иначе from.id == id бота и эхо-бот зацикливается на самом себе.
+        var incoming = new MtProtoTL.Message { id = 1, date = DateTime.UnixEpoch, message = "in", peer_id = null };
+        var outgoing = new MtProtoTL.Message
+        {
+            id = 2,
+            date = DateTime.UnixEpoch,
+            message = "echo",
+            peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+            flags = MtProtoTL.Message.Flags.out_,
+        };
+
+        var result = BotGateway.BuildUpdates([outgoing, incoming], [], null);
+
+        Assert.Single(result);
+        Assert.Equal("in", (string)((Dictionary<string, object>)result[0]["message"])["text"]);
+    }
+
+    [Fact]
+    public void BuildPushedList_SkipsOwnOutgoingMessages()
+    {
+        var incoming = new MtProtoTL.UpdateNewMessage
+        {
+            message = new MtProtoTL.Message { id = 1, date = DateTime.UnixEpoch, message = "in", peer_id = null },
+        };
+        var outgoing = new MtProtoTL.UpdateNewMessage
+        {
+            message = new MtProtoTL.Message
+            {
+                id = 2,
+                date = DateTime.UnixEpoch,
+                message = "echo",
+                peer_id = new MtProtoTL.PeerUser { user_id = 111 },
+                flags = MtProtoTL.Message.Flags.out_,
+            },
+        };
+
+        var result = BotGateway.BuildPushedList([outgoing, incoming], [], null);
+
+        Assert.Single(result);
+        Assert.Equal("in", (string)((Dictionary<string, object>)result[0]["message"])["text"]);
     }
 
     [Fact]

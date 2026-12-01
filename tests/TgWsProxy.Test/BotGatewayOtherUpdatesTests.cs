@@ -159,6 +159,81 @@ public class BotGatewayOtherUpdatesTests
     }
 
     [Fact]
+    public void BuildOtherUpdates_MapsEditedMessage()
+    {
+        var edit = new MtProtoTL.UpdateEditMessage
+        {
+            message = new MtProtoTL.Message
+            {
+                id = 30,
+                peer_id = new MtProtoTL.PeerUser { user_id = 20 },
+                date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                message = "edited text",
+                flags = MtProtoTL.Message.Flags.has_edit_date,
+                edit_date = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            },
+            pts = 5,
+            pts_count = 1,
+        };
+
+        var updates = BotGateway.BuildOtherUpdates([edit], null, null);
+
+        var edited = Assert.Single(updates)["edited_message"] as Dictionary<string, object>;
+        Assert.NotNull(edited);
+        Assert.Equal(30, (int)edited["message_id"]);
+        Assert.Equal("edited text", (string)edited["text"]);
+        Assert.Equal(
+            new DateTimeOffset(new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc)).ToUnixTimeSeconds(),
+            (long)edited["edit_date"]);
+    }
+
+    [Fact]
+    public void BuildOtherUpdates_MapsEditedChannelMessage()
+    {
+        // updateEditChannelMessage наследует updateEditMessage — должен пройти тем же путём.
+        var edit = new MtProtoTL.UpdateEditChannelMessage
+        {
+            message = new MtProtoTL.Message
+            {
+                id = 31,
+                peer_id = new MtProtoTL.PeerChannel { channel_id = 42 },
+                date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                message = "channel edit",
+            },
+            pts = 5,
+            pts_count = 1,
+        };
+
+        var updates = BotGateway.BuildOtherUpdates([edit], null, null);
+
+        var edited = Assert.Single(updates)["edited_message"] as Dictionary<string, object>;
+        Assert.NotNull(edited);
+        Assert.Equal("channel edit", (string)edited["text"]);
+    }
+
+    [Fact]
+    public void BuildOtherUpdates_SkipsOwnEditedMessage()
+    {
+        var edit = new MtProtoTL.UpdateEditMessage
+        {
+            message = new MtProtoTL.Message
+            {
+                id = 32,
+                peer_id = new MtProtoTL.PeerUser { user_id = 20 },
+                date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                message = "own edit",
+                flags = MtProtoTL.Message.Flags.out_,
+            },
+            pts = 5,
+            pts_count = 1,
+        };
+
+        var updates = BotGateway.BuildOtherUpdates([edit], null, null);
+
+        Assert.Empty(updates);
+    }
+
+    [Fact]
     public void BuildOtherUpdates_ReturnsEmptyForNullInput()
     {
         Assert.Empty(BotGateway.BuildOtherUpdates(null!, null, null));

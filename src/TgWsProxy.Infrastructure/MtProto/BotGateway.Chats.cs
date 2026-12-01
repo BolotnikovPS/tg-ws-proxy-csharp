@@ -158,13 +158,18 @@ public sealed partial class BotGateway
         }
     }
 
-    /// <summary>ChatMember DTO Bot API: {status, user:{…}, custom_title?, until_date?}.</summary>
+    /// <summary>
+    /// ChatMember DTO Bot API: {status, user:{…}, custom_title?, until_date?} плюс для
+    /// <c>restricted</c> — <c>is_member</c> и набор <c>can_*</c> из инвертированных
+    /// <c>chatBannedRights</c> (тот же <see cref="BuildChatPermissions"/>, что и для ChatFullInfo).
+    /// </summary>
     private static Dictionary<string, object> BuildChatMember(
         long userId,
         IReadOnlyDictionary<long, User> users,
         string status,
         string customTitle = null,
-        long? untilDate = null)
+        long? untilDate = null,
+        ChatBannedRights restricted = null)
     {
         var m = new Dictionary<string, object> { ["status"] = status };
         if (users != null && users.TryGetValue(userId, out var u) && u is User user)
@@ -181,7 +186,18 @@ public sealed partial class BotGateway
             m["custom_title"] = customTitle;
         }
 
-        if (untilDate.HasValue)
+        if (status == "restricted")
+        {
+            // Ограниченный участник остаётся в чате; права отдаём полным набором, как ждёт
+            // ChatMemberRestricted (иначе клиент считает отсутствующие can_* запретами).
+            m["is_member"] = true;
+            foreach (var (key, value) in BuildChatPermissions(restricted))
+            {
+                m[key] = value;
+            }
+        }
+
+        if (untilDate.HasValue && untilDate.Value != 0)
         {
             m["until_date"] = untilDate.Value;
         }
@@ -199,32 +215,58 @@ public sealed partial class BotGateway
             _ => (0, null),
         };
 
-    /// <summary>Извлекает (userId, status, customTitle, untilDate) из участника канала/супергруппы.</summary>
-    private static (long UserId, string Status, string CustomTitle, long? UntilDate) ExtractChannelParticipant(
-        ChannelParticipantBase p)
+    /// <summary>
+    /// Извлекает (userId, status, customTitle, untilDate, restrictedRights) из участника канала/супергруппы.
+    /// <para>
+    /// <c>channelParticipantBanned</c> в MTProto покрывает сразу три состояния Bot API, и различить их
+    /// можно только по флагам: <c>left</c> — пользователь не состоит в чате (<c>status: "left"</c>),
+    /// запрет <c>view_messages</c> — полный бан (<c>status: "kicked"</c>), иначе это ограничение прав
+    /// (<c>status: "restricted"</c>), при котором человек остаётся участником, но не может, например,
+    /// писать. Пятый элемент возвращается только для <c>restricted</c> — из него собираются
+    /// <c>can_send_*</c>/<c>can_change_info</c> и прочие поля ChatMemberRestricted.
+    /// </para>
+    /// </summary>
+    internal static (long UserId, string Status, string CustomTitle, long? UntilDate, ChatBannedRights Restricted)
+        ExtractChannelParticipant(ChannelParticipantBase p)
     {
         switch (p)
         {
             case ChannelParticipantCreator c:
-                return (c.user_id, "creator", string.IsNullOrEmpty(c.rank) ? null : c.rank, null);
+                return (c.user_id, "creator", string.IsNullOrEmpty(c.rank) ? null : c.rank, null, null);
             case ChannelParticipantAdmin a:
-                return (a.user_id, "administrator", string.IsNullOrEmpty(a.rank) ? null : a.rank, null);
+                return (a.user_id, "administrator", string.IsNullOrEmpty(a.rank) ? null : a.rank, null, null);
             case ChannelParticipantSelf s:
-                return (s.user_id, "member", string.IsNullOrEmpty(s.rank) ? null : s.rank, null);
+                return (s.user_id, "member", string.IsNullOrEmpty(s.rank) ? null : s.rank, null, null);
             case ChannelParticipant m:
-                return (m.user_id, "member", string.IsNullOrEmpty(m.rank) ? null : m.rank, null);
+                return (m.user_id, "member", string.IsNullOrEmpty(m.rank) ? null : m.rank, null, null);
             case ChannelParticipantBanned b:
+                var rights = b.banned_rights;
                 long bannedUntil = 0;
-                if (b.banned_rights != null && b.banned_rights.until_date != default)
+                if (rights != null && rights.until_date != default)
                 {
-                    bannedUntil = new DateTimeOffset(b.banned_rights.until_date.ToUniversalTime()).ToUnixTimeSeconds();
+                    bannedUntil = new DateTimeOffset(rights.until_date.ToUniversalTime()).ToUnixTimeSeconds();
                 }
 
-                return (PeerUserId(b.peer), "kicked", null, bannedUntil);
+                var userId = PeerUserId(b.peer);
+                if (rights != null && rights.flags.HasFlag(ChatBannedRights.Flags.view_messages))
+                {
+                    // Запрет view_messages — это бан: человек не может даже читать чат.
+                    // Проверяется раньше флага left, потому что у забаненного он тоже выставлен.
+                    return (userId, "kicked", null, bannedUntil, null);
+                }
+
+                if (b.flags.HasFlag(ChannelParticipantBanned.Flags.left))
+                {
+                    // Ограничения были, но человек уже не в чате: Bot API ждёт "left", а не "restricted".
+                    return (userId, "left", null, null, null);
+                }
+
+                // Остался участником, но с урезанными правами (не может писать/приглашать/…).
+                return (userId, "restricted", null, bannedUntil, rights);
             case ChannelParticipantLeft l:
-                return (PeerUserId(l.peer), "left", null, null);
+                return (PeerUserId(l.peer), "left", null, null, null);
             default:
-                return (0, null, null, null);
+                return (0, null, null, null, null);
         }
     }
 
@@ -252,13 +294,19 @@ public sealed partial class BotGateway
         var result = new List<Dictionary<string, object>>();
         foreach (var p in res.participants)
         {
-            var (userId, status, customTitle, _) = ExtractChannelParticipant(p);
+            var (userId, status, customTitle, _, restrained) = ExtractChannelParticipant(p);
             if (userId == 0)
             {
                 continue;
             }
 
-            result.Add(BuildChatMember(userId, res.users, status, customTitle));
+            // В списке администраторов restricted не встречается, но left/unknown — встречаются.
+            if (status is "left" or null)
+            {
+                continue;
+            }
+
+            result.Add(BuildChatMember(userId, res.users, status, customTitle, null, restrained));
         }
 
         return [.. result];
@@ -455,13 +503,14 @@ public sealed partial class BotGateway
                     participant = new InputPeerUser { user_id = userId, access_hash = ResolveUserAccessHash(args, userId, "user_access_hash") },
                 }, ct).ConfigureAwait(false);
             RememberChannelAccessHashes(res.chats);
-            var (pUserId, status, customTitle, untilDate) = ExtractChannelParticipant(res.participant);
+            var (pUserId, status, customTitle, untilDate, restrained) = ExtractChannelParticipant(res.participant);
             if (pUserId == 0)
             {
                 return BotApiResult.Success(BuildChatMember(userId, res.users, "left"));
             }
 
-            return BotApiResult.Success(BuildChatMember(pUserId, res.users, status, customTitle, untilDate));
+            return BotApiResult.Success(
+                BuildChatMember(pUserId, res.users, status, customTitle, untilDate, restrained));
         }
 
         var fres = await client.InvokeAsync<Messages_ChatFull>(

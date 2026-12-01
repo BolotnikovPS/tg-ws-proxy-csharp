@@ -201,6 +201,15 @@ public sealed partial class BotGateway
                     continue; // MessageEmpty/MessageService и прочие пока не отображаются
                 }
 
+                // Собственные исходящие сообщения бота не приходят в getUpdates: настоящий Bot API
+                // отдаёт боту только сообщения от других. Флаг out_ (0x2) означает «отправлено этим
+                // аккаунтом», иначе в апдейт попадает сам бот (from.id == bot.id) — именно это
+                // выглядело как «во входящих идентифицируется не тот пользователь».
+                if (m.flags.HasFlag(Message.Flags.out_))
+                {
+                    continue;
+                }
+
                 result.Add(new Dictionary<string, object>
                 {
                     ["message"] = BuildMessage(m, users, chats),
@@ -274,6 +283,12 @@ public sealed partial class BotGateway
         {
             if (update is UpdateNewMessage { message: Message message } && message.id > 0)
             {
+                // Не отдаём боту его собственные исходящие сообщения — настоящий Bot API их не шлёт.
+                if (message.flags.HasFlag(Message.Flags.out_))
+                {
+                    continue;
+                }
+
                 result.Add(new Dictionary<string, object>
                 {
                     ["message"] = BuildMessage(message, users, chats),
@@ -289,7 +304,8 @@ public sealed partial class BotGateway
 
     /// <summary>
     /// Преобразует <c>other_updates</c> из updates.difference в Bot API update-объекты:
-    /// <c>callback_query</c> (нажатие inline-кнопки) и <c>inline_query</c> (запрос из inline-режима).
+    /// <c>callback_query</c> (нажатие inline-кнопки), <c>inline_query</c> (запрос из inline-режима),
+    /// <c>chosen_inline_result</c> и <c>edited_message</c> (редактирование сообщения).
     /// Раньше эти апдейты отбрасывались, из-за чего <c>answerCallbackQuery</c>/<c>answerInlineQuery</c>
     /// были реализованы, но недостижимы — бот не получал ни одного нажатия.
     /// </summary>
@@ -329,6 +345,23 @@ public sealed partial class BotGateway
                         ["chosen_inline_result"] = BuildChosenInlineResult(chosen, users),
                     });
                     break;
+
+                // Редактирование сообщения: updateEditMessage (приватные чаты/группы) и
+                // updateEditChannelMessage (каналы/супергруппы, наследует updateEditMessage).
+                // Bot API отдаёт новую версию сообщения в edited_message; как и для message,
+                // собственные исходящие сообщения бота не доставляются. Раньше правки просто
+                // отбрасывались — бот не видел ни одной правки.
+                case UpdateEditMessage edit when edit.message is Message em && em.id > 0:
+                    if (em.flags.HasFlag(Message.Flags.out_))
+                    {
+                        break;
+                    }
+
+                    result.Add(new Dictionary<string, object>
+                    {
+                        ["edited_message"] = BuildMessage(em, users, chats),
+                    });
+                    break;
             }
         }
 
@@ -361,7 +394,7 @@ public sealed partial class BotGateway
 
         // Bot API допускает callback_query без message (кнопка на inline-сообщении),
         // поэтому неразрешимый пир просто опускаем, а не отдаём chat: null.
-        var chat = BuildChat(cb.peer, chats);
+        var chat = BuildChat(cb.peer, chats, users);
         if (chat != null)
         {
             query["message"] = new Dictionary<string, object>

@@ -11,10 +11,22 @@ public sealed partial class BotGateway
 {
     // ===== Tier 3: чат-методы =====
 
-    /// <summary>Кэширует access_hash канала (если он есть в объекте Channel).</summary>
+    /// <summary>
+    /// Кэширует access_hash канала (если он есть в объекте Channel) и его тип (channel/supergroup):
+    /// тип нужен ответам на отправку, где доступен только <c>inputPeerChannel</c> без флагов.
+    /// </summary>
     private static void RememberChannelAccessHash(Channel ch)
     {
-        if (ch != null && ch.flags.HasFlag(Channel.Flags.has_access_hash) && ch.access_hash != 0)
+        if (ch == null)
+        {
+            return;
+        }
+
+        _channelInfo[ch.id] = (
+            ch.flags.HasFlag(Channel.Flags.megagroup),
+            ch.title,
+            ch.flags.HasFlag(Channel.Flags.has_username) ? ch.username : null);
+        if (ch.flags.HasFlag(Channel.Flags.has_access_hash) && ch.access_hash != 0)
         {
             _channelAccessHash[ch.id] = ch.access_hash;
         }
@@ -37,10 +49,18 @@ public sealed partial class BotGateway
         }
     }
 
-    /// <summary>Кэширует access_hash пользователя (если он есть в объекте User).</summary>
+    /// <summary>Кэширует access_hash и профиль пользователя (оба есть в объекте User).</summary>
     private static void RememberUserAccessHash(User u)
     {
-        if (u != null && u.flags.HasFlag(User.Flags.has_access_hash) && u.access_hash != 0)
+        if (u == null)
+        {
+            return;
+        }
+
+        // Профиль кэшируется независимо от access_hash: он нужен и там, где MTProto отдал
+        // user без access_hash (например, из апдейта), чтобы заполнить chat в ответе на отправку.
+        _userProfile[u.id] = u;
+        if (u.flags.HasFlag(User.Flags.has_access_hash) && u.access_hash != 0)
         {
             _userAccessHash[u.id] = u.access_hash;
         }
