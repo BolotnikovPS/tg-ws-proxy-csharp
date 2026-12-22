@@ -4,12 +4,12 @@ using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
+using TgWsProxy.Domain;
 using TgWsProxy.Domain.Exceptions;
 using TgWsProxy.Infrastructure.MtProto.TL;
 using TgWsProxy.Infrastructure.MtProto.TL.Abstractions;
 using TgWsProxy.Infrastructure.MtProto.TL.MtProtos;
 using static TgWsProxy.Domain.AppConstants.MtProto;
-using TgWsProxy.Domain;
 
 namespace TgWsProxy.Infrastructure.MtProto;
 
@@ -238,15 +238,21 @@ public class MtProtoClient(string host, int port, byte[] secret = null) : IDispo
         var paddingToAdd = (0x7FFFFFF0 - clearLength) % 16;
         clearStream.SetLength(clearLength + paddingToAdd);
         var clearBuffer = clearStream.GetBuffer();
-        MtProtoCrypto.RandomBytes(0).CopyTo(clearBuffer, clearLength); // placeholder
-        new Random().NextBytes(clearBuffer.AsSpan(clearLength, paddingToAdd));
-        SHA1.HashData(clearBuffer.AsSpan(20, clearLength - 20)).CopyTo(clearBuffer, 0);
+        // P1-8: padding в client_DH_inner_data — случайные байты. Раньше здесь стояла
+        // заготовка (копирование пустого массива) и new Random() без криптостойкого ГПСЧ:
+        // предсказуемые байты заполнения ослабляли обмен. RandomNumberGenerator — как везде в проекте.
+        if (paddingToAdd > 0)
+        {
+            RandomNumberGenerator.Fill(clearBuffer.AsSpan(clearLength, paddingToAdd));
+        }
 
+        // CA5350: SHA-1 задан протоколом MTProto для client_DH_inner_data (см. MtProtoCrypto).
+        SHA1.HashData(clearBuffer.AsSpan(20, clearLength - 20)).CopyTo(clearBuffer, 0);
         var clientEncrypted = MtProtoCrypto.EncryptClientDHInnerData(
             clearBuffer.AsSpan(0, clearLength + paddingToAdd).ToArray(), tmpAesKey, tmpAesIv);
 
         var setClientDHparamsAnswer = await SendUnencryptedAsync<SetClientDHParamsAnswer>(
-            new TgWsProxy.Infrastructure.MtProto.TL.SetClientDHParams
+            new SetClientDHParams
             {
                 nonce = nonce,
                 server_nonce = resPQ.server_nonce,
@@ -300,8 +306,8 @@ public class MtProtoClient(string host, int port, byte[] secret = null) : IDispo
             }
 
             var clearBuffer = clearStream.GetBuffer();
-            MtProtoCrypto.RandomBytes(0).CopyTo(clearBuffer, 32 + clearLength); // placeholder
-            new Random().NextBytes(clearBuffer.AsSpan(32 + clearLength, 192 - clearLength));
+            // P1-8: заполнение rsa_pad — криптостойкий ГПСЧ, как и в Pad выше (было new Random()).
+            RandomNumberGenerator.Fill(clearBuffer.AsSpan(32 + clearLength, 192 - clearLength));
             sha256.ComputeHash(clearBuffer, 0, 32 + 192).CopyTo(clearBuffer, 224);
             Array.Reverse(clearBuffer, 32, 192);
             var aesEncrypted = MtProtoCrypto.AesIgeEncryptDecrypt(
@@ -666,8 +672,8 @@ public class MtProtoClient(string host, int port, byte[] secret = null) : IDispo
     private byte[] DecryptInboundPayload(byte[] response, SHA256 sha256)
     {
         using var respReader = new BinaryReader(new MemoryStream(response));
-        _ = respReader.ReadInt32(); // payload_len
-        _ = respReader.ReadInt64(); // auth_key_id
+        respReader.ReadInt32(); // payload_len
+        respReader.ReadInt64(); // auth_key_id
         var respMsgKey = respReader.ReadBytes(16);
         var respEncrypted = respReader.ReadBytes(response.Length - 4 - 8 - 16);
 
@@ -689,11 +695,11 @@ public class MtProtoClient(string host, int port, byte[] secret = null) : IDispo
         using var reader = new BinaryReader(new MemoryStream(decrypted));
         // The decrypted body starts with salt; the 32-byte auth_key fragment participates only
         // in the msg_key hash and is NOT part of the encrypted/decrypted payload.
-        _ = reader.ReadInt64(); // server_salt (transport copy; authoritative one may arrive via new_session_created)
-        _ = reader.ReadInt64(); // session_id
+        reader.ReadInt64(); // server_salt (transport copy; authoritative one may arrive via new_session_created)
+        reader.ReadInt64(); // session_id
         _lastRecvMsgId = reader.ReadInt64(); // msg_id: попадает в msg_id ответного pong
         var recvSeqNo = reader.ReadInt32();
-        _ = reader.ReadInt32(); // message_data_length
+        reader.ReadInt32(); // message_data_length
 
         // Content-related сообщения сервера (нечётный seq_no) подлежат подтверждению через msgs_ack.
         if ((recvSeqNo & 1) != 0)

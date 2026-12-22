@@ -1,5 +1,5 @@
-using TgWsProxy.Infrastructure.WebProxy;
 using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.WebProxy;
 
 namespace TgWsProxy.Test;
 

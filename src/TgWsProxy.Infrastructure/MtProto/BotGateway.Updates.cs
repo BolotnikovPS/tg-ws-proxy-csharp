@@ -228,7 +228,7 @@ public sealed partial class BotGateway
     /// а транспорт после этого рассинхронизировался. <c>resync=true</c> означает <c>updatesTooLong</c>:
     /// состояние надо перечитать с нуля.
     /// </summary>
-    private (List<Dictionary<string, object>> Updates, bool Resync) BuildPushedUpdates(List<IObject> pushes)
+    private static (List<Dictionary<string, object>> Updates, bool Resync) BuildPushedUpdates(List<IObject> pushes)
     {
         var result = new List<Dictionary<string, object>>();
         var resync = false;

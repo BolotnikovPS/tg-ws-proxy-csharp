@@ -425,11 +425,14 @@ internal static class FakeTlsCodec
 
             await using var network = client.GetStream();
             using var capture = new FirstRecordCapture(network);
+            // CA5359: сертификат намеренно не проверяется. Здесь нужен только размер первой
+            // записи сервера для подгонки профиля маскировки — ни секретов, ни данных в этот
+            // канал не передаётся, рукопожатие не завершается. Проверка цепочки лишь добавила бы
+            // отказ для сайтов с нестандартным сертификатом, ничего не защищая.
             using var ssl = new SslStream(
                 capture,
                 leaveInnerStreamOpen: true,
                 userCertificateValidationCallback: static (_, _, _, _) => true);
-
             var options = new SslClientAuthenticationOptions
             {
                 TargetHost = domain,
@@ -438,8 +441,8 @@ internal static class FakeTlsCodec
 
             // Рукопожатие не доводим до конца: нужен только первый полёт сервера.
             var handshake = ssl.AuthenticateAsClientAsync(options, deadline.Token);
-            _ = handshake.ContinueWith(
-                static task => _ = task.Exception,
+            var res = handshake.ContinueWith(
+                static task => task.Exception,
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);

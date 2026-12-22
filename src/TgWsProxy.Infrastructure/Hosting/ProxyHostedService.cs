@@ -45,7 +45,6 @@ public sealed class ProxyHostedService(
     MetricsHistory history,
     Config config,
     Dictionary<int, string> dcOptions,
-    IHostApplicationLifetime lifetime,
     ILogger<ProxyHostedService> logger
     ) : IHostedService, IAsyncDisposable, IListenerController
 {
@@ -94,6 +93,9 @@ public sealed class ProxyHostedService(
 
     /// <inheritdoc />
     public DateTimeOffset? LastRestartAt { get; private set; }
+
+    /// <summary>Останавливает хост после аварии прокси (подменяется в тестах).</summary>
+    internal Action FatalStop { get; set; } = DefaultFatalStop;
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
@@ -308,12 +310,18 @@ public sealed class ProxyHostedService(
             _faulted = true;
             logger.LogCritical(ex, "Server crashed");
 
-            // Останавливает хост (graceful), чтобы app.RunAsync() вернулся и точка входа
-            // смогла отдать процессу код 1. Без этого веб-слой продолжал бы слушать
-            // после аварии прокси.
-            lifetime.StopApplication();
+            // Прокси мёртв: оставлять процесс живым нельзя — /healthz продолжал бы отвечать 200
+            // при неработающем прокси. Завершаем процесс с кодом 1 сразу (P1-1).
+            FatalStop();
         }
     }
+
+    /// <summary>
+    /// Жёстко завершает процесс с кодом 1: graceful-остановка к этому моменту уже невозможна —
+    /// прокси не работает, и осталось только отдать супервизору (Docker/systemd) реальный статус,
+    /// чтобы он перезапустил контейнер вместо «зелёного» процесса без прокси.
+    /// </summary>
+    private static void DefaultFatalStop() => Environment.Exit(1);
 
     /// <summary>
     /// Снимает профиль Fake TLS с сайта маскировки до начала прослушивания (upstream

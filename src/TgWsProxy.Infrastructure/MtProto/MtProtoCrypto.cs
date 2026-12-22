@@ -172,6 +172,10 @@ j4WcDuXc2CTHgH8gFTNhp/Y8/SpDOhvn9QIDAQAB
         var result = BigInteger.ModPow(m, exponent, modulus);
         return BigIntegerToBigEndian(result, n.Length);
     }
+
+    // CA5350: SHA-1 здесь — не наша криптографическая ошибка, а требование протокола MTProto.
+    // server_DH_inner_data/AuthKey и new_nonce_hash1 однозначно определены на SHA-1; замена на
+    // SHA-256 сделает обмен несовместимым с клиентами. Подавляем осознанно, а не молча.
     public static byte[] Sha1(byte[] data) => SHA1.HashData(data);
     public static byte[] Sha1(ReadOnlySpan<byte> data) => SHA1.HashData(data.ToArray());
     public static (byte[] p, byte[] q) FactorizePQ(byte[] pqBytes) { ulong pq = 0; foreach (var b in pqBytes) { pq = (pq << 8) | b; } var p = PQFactorize(pq); var q = pq / p; return (ToBigEndianBytes(p), ToBigEndianBytes(q)); }
@@ -192,6 +196,7 @@ j4WcDuXc2CTHgH8gFTNhp/Y8/SpDOhvn9QIDAQAB
             throw new InvalidOperationException("bad ga/gb");
         }
     }
+    // CA5350 подавлен выше: все хеши ниже — часть handshake MTProto (см. комментарий у Sha1).
     public static (byte[] key, byte[] iv) ConstructTmpAESKeyIV(byte[] serverNonce, byte[] newNonce) { using var sha1 = SHA1.Create(); var k = new byte[32]; var iv = new byte[32]; sha1.TransformBlock(newNonce, 0, 32, null, 0); sha1.TransformFinalBlock(serverNonce, 0, 16); var h1 = sha1.Hash; sha1.Initialize(); sha1.TransformBlock(serverNonce, 0, 16, null, 0); sha1.TransformFinalBlock(newNonce, 0, 32); var h2 = sha1.Hash; sha1.Initialize(); Array.Copy(h1, 0, k, 0, 20); Array.Copy(h2, 0, k, 20, 12); Array.Copy(h2, 12, iv, 0, 8); sha1.TransformBlock(newNonce, 0, 32, null, 0); sha1.TransformFinalBlock(newNonce, 0, 32); var h3 = sha1.Hash; sha1.Initialize(); Array.Copy(h3, 0, iv, 8, 20); Array.Copy(newNonce, 0, iv, 28, 4); return (k, iv); }
     public static byte[] DecryptServerDHParams(byte[] enc, byte[] key, byte[] iv) => AesIgeEncryptDecrypt(enc, key, iv, false);
     public static byte[] EncryptClientDHInnerData(byte[] data, byte[] key, byte[] iv) => AesIgeEncryptDecrypt(data, key, iv, true);

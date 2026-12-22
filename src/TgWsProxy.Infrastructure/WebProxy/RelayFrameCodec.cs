@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
-using static TgWsProxy.Domain.AppConstants.WebProxy;
 using TgWsProxy.Domain;
+using static TgWsProxy.Domain.AppConstants.WebProxy;
 
 namespace TgWsProxy.Infrastructure.WebProxy;
 

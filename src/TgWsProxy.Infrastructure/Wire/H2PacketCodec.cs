@@ -1,8 +1,7 @@
 using System.Buffers.Binary;
-using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.Transport;
 using static TgWsProxy.Domain.AppConstants.Wire;
-using TgWsProxy.Domain;
 
 namespace TgWsProxy.Infrastructure.Wire;
 
@@ -12,7 +11,6 @@ namespace TgWsProxy.Infrastructure.Wire;
 /// </summary>
 internal static class H2PacketCodec
 {
-
     private static readonly byte[] Zero8 = new byte[8];
 
     /// <summary>

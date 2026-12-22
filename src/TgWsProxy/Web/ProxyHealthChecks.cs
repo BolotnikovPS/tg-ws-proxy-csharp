@@ -157,24 +157,17 @@ internal sealed class WebProxyHealthCheck(Config config) : IHealthCheck
 /// (в переданный <see cref="PrometheusHealthCheckPublisherOptions.Gauge"/>),
 /// поэтому длительность проверок снимается здесь, в реестре того же приложения.
 /// </remarks>
-/// <param name="healthCheckService">Служба выполнения health check.</param>
 /// <param name="metrics">Реестр метрик приложения.</param>
-internal sealed class HealthDurationPublisher(
-    HealthCheckService healthCheckService, ProxyMetrics metrics) : IHealthCheckPublisher
+internal sealed class HealthDurationPublisher(ProxyMetrics metrics) : IHealthCheckPublisher
 {
     /// <inheritdoc />
-    public async Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
+    public Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
     {
-        // Отчёт приходит от службы health check: публикатор статуса уже выполнил
-        // проверки, поэтому здесь остаётся только разложить длительности по меткам.
-        _ = healthCheckService;
-        _ = cancellationToken;
-
         foreach (var (name, entry) in report.Entries)
         {
             metrics.HealthDurationGauge.WithLabels(name).Set(entry.Duration.TotalSeconds);
         }
 
-        await Task.CompletedTask;
+        return Task.CompletedTask;
     }
 }

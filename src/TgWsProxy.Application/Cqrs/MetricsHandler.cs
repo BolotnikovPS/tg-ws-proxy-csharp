@@ -13,8 +13,6 @@ namespace TgWsProxy.Application.Cqrs;
 /// </summary>
 public static class MetricsHandler
 {
-
-
     /// <summary>Собирает сводку о процессе, слушателе и действующих лимитах (F-3.6, F-7.8).</summary>
     /// <param name="query">Запрос сводки.</param>
     /// <param name="cfg">Живая конфигурация.</param>

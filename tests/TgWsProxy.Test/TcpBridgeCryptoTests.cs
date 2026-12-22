@@ -1,8 +1,8 @@
 using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.Instances;
 using TgWsProxy.Infrastructure.Transport;
 using TgWsProxy.Infrastructure.Wire;
-using TgWsProxy.Domain;
 
 namespace TgWsProxy.Test;
 

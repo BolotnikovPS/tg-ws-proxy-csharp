@@ -9,7 +9,6 @@ namespace TgWsProxy.Infrastructure.MtProto;
 /// <summary>parse_mode=Markdown / MarkdownV2: собственный парсер.</summary>
 public sealed partial class BotGateway
 {
-
     /// <summary>
     /// Микро-парсер Markdown (Bot API <c>parse_mode</c>) в текст + MessageEntity[]. Базовый набор
     /// (<c>parse_mode = "Markdown"</c>): <c>*bold*</c>, <c>_italic_</c>, <c>`code`</c>,

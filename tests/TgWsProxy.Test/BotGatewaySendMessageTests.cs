@@ -6,6 +6,9 @@ namespace TgWsProxy.Test;
 
 public class BotGatewaySendMessageTests
 {
+    private static readonly string[] AllowedUpdateNames = ["message", "edited_message"];
+    private static readonly string[] CsvUpdateNames = ["message", "channel_post"];
+
     private static MtProtoTL.User Self() => new()
     {
         id = 10,
@@ -182,13 +185,13 @@ public class BotGatewaySendMessageTests
     {
         Assert.Null(BotGateway.ReadStringListArg(new Dictionary<string, object>(), "allowed_updates"));
 
-        var json = JsonSerializer.SerializeToElement(new[] { "message", "edited_message" });
+        var json = JsonSerializer.SerializeToElement(AllowedUpdateNames);
         var arr = BotGateway.ReadStringListArg(
             new Dictionary<string, object> { ["allowed_updates"] = json }, "allowed_updates");
-        Assert.Equal(new[] { "message", "edited_message" }, arr);
+        Assert.Equal(AllowedUpdateNames, arr);
 
         var csv = BotGateway.ReadStringListArg(
             new Dictionary<string, object> { ["allowed_updates"] = "message, channel_post" }, "allowed_updates");
-        Assert.Equal(new[] { "message", "channel_post" }, csv);
+        Assert.Equal(CsvUpdateNames, csv);
     }
 }

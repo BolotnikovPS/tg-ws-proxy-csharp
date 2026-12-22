@@ -40,7 +40,6 @@ internal sealed class ClientSessionHandler(
     {
         stats.IncConnectionsTotal();
         stats.IncConnectionsActive();
-        using var _ = client;
 
         // Структурированная корреляция сессии: ConnectionId/Peer попадают во все события
         // сессии, включая те, куда scope не передаётся явно.

@@ -16,10 +16,6 @@ namespace TgWsProxy.Infrastructure.WebProxy;
 /// </summary>
 public static class BridgeCapabilityVerifier
 {
-
-
-
-
     /// <summary>
     /// Нормализует basePath к голому слагу без ведущего/хвостового <c>/</c>: <c>""</c> для корня,
     /// иначе <c>"v1"</c>. Один источник истины и для маршрутов bridge, и для контекста HMAC v2.

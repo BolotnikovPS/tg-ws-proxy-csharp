@@ -22,10 +22,10 @@ public static class ServiceCollectionExtensions
             // Реестр токенов строится по живой конфигурации (F-8.4): её единственный экземпляр
             // регистрируется хостом как singleton, поэтому реестр видит и горячие правки.
             .AddSingleton<IProxyTokenRegistry>(sp => new ProxyTokenRegistry(sp.GetRequiredService<Config>()))
-            .AddWolverine(options =>
-            {
-                // Соглашения Wolverine: публичные методы Handle/HandleAsync, первый параметр —
-                // тип сообщения. Отдельной регистрации каждого обработчика не требуется.
-                options.Discovery.IncludeAssembly(typeof(ServiceCollectionExtensions).Assembly);
-            });
+            .AddWolverine(ConfigureDiscovery);
+
+    // Соглашения Wolverine: публичные методы Handle/HandleAsync, первый параметр — тип сообщения.
+    // Отдельной регистрации каждого обработчика не требуется.
+    private static void ConfigureDiscovery(WolverineOptions options)
+        => options.Discovery.IncludeAssembly(typeof(ServiceCollectionExtensions).Assembly);
 }

@@ -4,10 +4,9 @@ using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.Logging.Abstractions;
 using TgWsProxy.Application.Logic;
-using TgWsProxy.Infrastructure.Instances;
-using TgWsProxy.Infrastructure.Transport;
-using TgWsProxy.Infrastructure.Wire;
 using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.Instances;
+using TgWsProxy.Infrastructure.Wire;
 
 namespace TgWsProxy.Benchmarks;
 
@@ -20,7 +19,7 @@ namespace TgWsProxy.Benchmarks;
 /// </summary>
 
 [MemoryDiagnoser]
-internal class CryptoBenchmarks
+internal sealed class CryptoBenchmarks : IDisposable
 {
     private IncrementalCipher _cipher = null!;
     private byte[] _input = null!;
@@ -41,7 +40,10 @@ internal class CryptoBenchmarks
     }
 
     [GlobalCleanup]
-    public void Cleanup() => _cipher.Dispose();
+    public void Cleanup() => Dispose();
+
+    /// <summary>CA1001: тип владеет IncrementalCipher и обязан быть высвобождаемым.</summary>
+    public void Dispose() => _cipher.Dispose();
 
     // Size кратен 16, поэтому после каждого вызова поток возвращается на границу блока
     // и быстрый векторный путь (Vector128) остаётся активным — как в реальном трафике.

@@ -2,21 +2,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
-using HealthChecks.UI.Client;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.StaticFiles;
-using Microsoft.Extensions.Diagnostics.HealthChecks;
-using TgWsProxy.Application;
-using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Cqrs;
-using TgWsProxy.Application.Logic;
-using TgWsProxy.Application.ReadModels;
-using TgWsProxy.Application.StartConfig;
 using TgWsProxy.Domain;
-using Wolverine;
 using static TgWsProxy.Domain.AppConstants.Http;
 
 namespace TgWsProxy.Web;
@@ -28,13 +16,15 @@ namespace TgWsProxy.Web;
 ///
 /// Слой только описывает контракт: валидация, обращение к конфигурации, агрегация статистики
 /// и смена состояния выполняются обработчиками CQRS в Application, а сюда приходят через
-/// <see cref="IMessageBus"/>. Логика перевода исключений в коды ответов (ProblemDetails) остаётся здесь.
+/// шину сообщений Wolverine. Логика перевода исключений в коды ответов (ProblemDetails)
+/// остаётся здесь.
+///
+/// Класс разбит на partial-файлы: конвейер и общие помощники — здесь,
+/// проверки живости — в <c>WebApiEndpoints.Health.cs</c>, метрики — в
+/// <c>WebApiEndpoints.Metrics.cs</c>, конфигурация и токены — в <c>WebApiEndpoints.Tokens.cs</c>.
 /// </summary>
-internal static class WebApiEndpoints
+internal static partial class WebApiEndpoints
 {
-
-
-
     /// <summary>Единые настройки сериализации JSON для всех <c>/api/*</c> ответов.</summary>
     private static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new()
     {
@@ -46,7 +36,7 @@ internal static class WebApiEndpoints
     /// Регистрирует конвейер и маршруты служебных эндпоинтов в приложении.
     /// </summary>
     /// <param name="app">Построенное веб-приложение.</param>
-    public static void MapWebApiEndpoints(this WebApplication app)
+    public static WebApplication MapWebApiEndpoints(this WebApplication app)
     {
         // F-1.6: необработанное исключение в обработчике превращается в 500 + ProblemDetails,
         // а не в обрыв соединения. Текст исключения наружу не отдаём: в нём могут быть пути
@@ -126,330 +116,12 @@ internal static class WebApiEndpoints
             OnPrepareResponse = staticContext =>
                 staticContext.Context.Response.Headers.CacheControl = "no-cache",
         };
-        app.UseDefaultFiles();
-        app.UseStaticFiles(staticFileOptions);
+        app.UseDefaultFiles()
+            .UseStaticFiles(staticFileOptions);
 
-        // F-3.9: liveness. 200 только когда слушатель принимает соединения; во время
-        // перезапуска и при мёртвом слушателе — 503 (Docker HEALTHCHECK смотрит на код).
-        app.MapGet("/healthz", (IProxyServer server, IListenerController listener, AppRuntimeInfo runtime) =>
-        {
-            var state = listener.State;
-            var status = state switch
-            {
-                ListenerState.Listening => "ok",
-                ListenerState.Restarting => "restarting",
-                _ => "unavailable",
-            };
-
-            var payload = new
-            {
-                status,
-                listening = server.IsListening,
-                uptimeSeconds = runtime.UptimeSeconds,
-                version = runtime.Version,
-            };
-
-            var statusCode = state == ListenerState.Listening
-                ? StatusCodes.Status200OK
-                : StatusCodes.Status503ServiceUnavailable;
-
-            return Results.Json(payload, statusCode: statusCode);
-        });
-
-        // F-3.4/F-3.9: readiness. Проверки помечены тегом ready; тело формируется
-        // штатным UIResponseWriter из AspNetCore.HealthChecks.UI.Client, Degraded
-        // трактуется как «не готов» (503), чтобы балансировщик снял инстанс с ротации.
-        app.MapHealthChecks("/healthz/ready", new HealthCheckOptions
-        {
-            Predicate = static check => check.Tags.Contains("ready"),
-            ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse,
-            ResultStatusCodes =
-            {
-                [HealthStatus.Healthy] = StatusCodes.Status200OK,
-                [HealthStatus.Degraded] = StatusCodes.Status503ServiceUnavailable,
-                [HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable,
-            },
-        });
-
-        // F-3.6: версия, uptime, состояние подсистем и действующие лимиты.
-        // F-7.8: состояние слушателя, число перезапусков и время последнего перезапуска.
-        app.MapGet("/api/info", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<InfoDto>(new GetInfoQuery(), cancellationToken),
-                    JsonOptions))
-            // F-1.12: явная схема ответа — из IResult Swashbuckle тип не выводит.
-            .Produces<InfoDto>(StatusCodes.Status200OK);
-
-        // F-3.2: снимок счётчиков в JSON — источник данных для страницы инфографики.
-        app.MapGet("/api/metrics", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<MetricsDto>(new GetMetricsQuery(), cancellationToken),
-                    JsonOptions))
-            .Produces<MetricsDto>(StatusCodes.Status200OK);
-
-        // F-3.3: временной ряд из кольцевого буфера. Окно и шаг ограничены разумными
-        // пределами, чтобы запрос не мог потребовать неограниченный объём работы.
-        app.MapGet(
-                "/api/metrics/timeseries",
-                async (IMessageBus bus, CancellationToken cancellationToken, int? window, int? step) =>
-                    Results.Json(
-                        await bus.InvokeAsync<TimeseriesDto>(
-                            new GetTimeseriesQuery(window, step),
-                            cancellationToken),
-                        JsonOptions))
-            .Produces<TimeseriesDto>(StatusCodes.Status200OK);
-
-        // F-3.5 / F-4.7 / F-9.4: страница списка пар «IP, токен», отсортированного по трафику.
-        // offset — смещение, limit — размер страницы (50 по умолчанию, 500 максимум),
-        // q — префиксный фильтр по адресу, group — разрез (pair по умолчанию, ip, token),
-        // token — фильтр по идентификатору токена.
-        app.MapGet(
-                "/api/per-ip",
-                async (
-                    IMessageBus bus,
-                    CancellationToken cancellationToken,
-                    int? offset,
-                    int? limit,
-                    string? q,
-                    string? group,
-                    string? token) =>
-                    Results.Json(
-                        await bus.InvokeAsync<PerIpPageDto>(
-                            new GetPerIpQuery(offset, limit, q, group, token),
-                            cancellationToken),
-                        JsonOptions))
-            .Produces<PerIpPageDto>(StatusCodes.Status200OK);
-
-        // F-9.5: агрегаты по токену целиком, без разреза по адресам — для блока «Токены доступа».
-        app.MapGet("/api/metrics/by-token", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<IReadOnlyList<TokenUsageDto>>(new GetTokenUsageQuery(), cancellationToken),
-                    JsonOptions))
-            .Produces<IReadOnlyList<TokenUsageDto>>(StatusCodes.Status200OK);
-
-        // F-2.10: конфигурация для формы. Секрет маскирован, открытых значений нет.
-        app.MapGet("/api/config", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<ConfigDto>(new GetConfigQuery(), cancellationToken),
-                    JsonOptions))
-            .Produces<ConfigDto>(StatusCodes.Status200OK);
-
-        // F-2.9 / F-2.11 / F-2.12: сохранение изменений. Три отказа различаются кодом и телом:
-        // 400 — не проходит валидацию, 409 — ключи «только старт», 409 + Retry-After — идёт
-        // перезапуск слушателя, 409 + rolledBack — перепривязка не удалась и файл откачен.
-        app.MapPut("/api/config", async (ConfigDto patch, IMessageBus bus, CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var result = await bus.InvokeAsync<ConfigUpdateResult>(
-                    new UpdateConfigCommand(patch),
-                    cancellationToken);
-                return Results.Json(result, JsonOptions);
-            }
-            catch (ArgumentException ex)
-            {
-                return Problem(
-                    StatusCodes.Status400BadRequest,
-                    "Invalid configuration",
-                    ex.Message);
-            }
-            catch (StartupOnlyKeysException ex)
-            {
-                return Problem(
-                    StatusCodes.Status409Conflict,
-                    "Configuration keys require a process restart",
-                    "These keys are read once at startup and cannot be changed at runtime.",
-                    new Dictionary<string, object?> { ["startupOnly"] = ex.StartupOnly },
-                    "https://tools.ietf.org/html/rfc9110#section-15.5.10");
-            }
-            catch (ListenerRebindException ex)
-            {
-                return Problem(
-                    StatusCodes.Status409Conflict,
-                    "Listener rebind failed",
-                    $"{ex.Message} Previous binding restored.",
-                    new Dictionary<string, object?> { ["rolledBack"] = true },
-                    "https://tools.ietf.org/html/rfc9110#section-15.5.10");
-            }
-            catch (ListenerRestartInProgressException)
-            {
-                return Problem(
-                    StatusCodes.Status409Conflict,
-                    "Listener restart in progress",
-                    "Another listener restart is already running. Retry the request.",
-                    retryAfterSeconds: "1");
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return Problem(
-                    StatusCodes.Status500InternalServerError,
-                    "Configuration could not be written",
-                    ex.Message);
-            }
-        })
-        .Produces<ConfigUpdateResult>(StatusCodes.Status200OK)
-        .Produces<ProblemDetails>(StatusCodes.Status400BadRequest, ProblemContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status409Conflict, ProblemContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status500InternalServerError, ProblemContentType);
-
-        // F-5.10: сброс к умолчаниям без записи — пользователь подтверждает его через PUT.
-        app.MapPost("/api/config/reset", async (IMessageBus bus, CancellationToken cancellationToken) =>
-            Results.Json(
-                await bus.InvokeAsync<ConfigDto>(new GetDefaultConfigQuery(), cancellationToken),
-                JsonOptions));
-
-        // F-8.8: список токенов доступа прокси. Секреты всегда маскированы (N-8);
-        // открытое значение выдаётся только при создании и ротации.
-        app.MapGet("/api/tokens", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<TokenDto[]>(new GetTokensQuery(), cancellationToken),
-                    JsonOptions))
-            .Produces<TokenDto[]>(StatusCodes.Status200OK);
-
-        // F-8.8: создание токена. Секрет можно не передавать — тогда сервер генерирует
-        // 32 hex-символа, что исключает слабые значения из панели. Ответ содержит секрет
-        // один раз и запрещён к кэшированию.
-        app.MapPost("/api/tokens", async (
-            CreateTokenCommand? body,
-            IMessageBus bus,
-            CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var result = await bus.InvokeAsync<CreateTokenResult>(
-                    body ?? new CreateTokenCommand(null, null, null),
-                    cancellationToken);
-
-                return new JsonResult<TokenDto>(
-                    result.Token,
-                    StatusCodes.Status201Created,
-                    JsonContentType,
-                    [new KeyValuePair<string, string>("Cache-Control", NoStoreHeader)]);
-            }
-            catch (Exception ex) when (TokenFailure(ex) is { } problem)
-            {
-                return problem;
-            }
-        })
-        .Produces<TokenDto>(StatusCodes.Status201Created, JsonContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status400BadRequest, ProblemContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status409Conflict, ProblemContentType);
-
-        // F-8.8 / F-8.9: изменение имени, секрета или признака enabled. Маскированный секрет
-        // означает «не менять» — его подставляет ConfigUpdateService по идентификатору токена.
-        app.MapPut("/api/tokens/{id}", async (
-            string id,
-            UpdateTokenRequest? body,
-            IMessageBus bus,
-            CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var result = await bus.InvokeAsync<UpdateTokenResult>(
-                    new UpdateTokenCommand(id, body?.Name, body?.Secret, body?.Enabled),
-                    cancellationToken);
-
-                return Results.Json(
-                    new { token = result.Token, closedSessions = result.ClosedSessions },
-                    JsonOptions);
-            }
-            catch (Exception ex) when (TokenFailure(ex) is { } problem)
-            {
-                return problem;
-            }
-        })
-        .Produces<ProblemDetails>(StatusCodes.Status400BadRequest, ProblemContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status404NotFound, ProblemContentType);
-
-        // F-8.8: удаление токена. Валидатор не даст удалить последний включённый токен,
-        // поэтому запрос вернёт 400 с объяснением (F-8.2).
-        app.MapDelete("/api/tokens/{id}", async (
-            string id,
-            IMessageBus bus,
-            CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var result = await bus.InvokeAsync<DeleteTokenResult>(
-                    new DeleteTokenCommand(id),
-                    cancellationToken);
-
-                return Results.Json(
-                    new { deleted = true, closedSessions = result.ClosedSessions },
-                    JsonOptions);
-            }
-            catch (Exception ex) when (TokenFailure(ex) is { } problem)
-            {
-                return problem;
-            }
-        })
-        .Produces<ProblemDetails>(StatusCodes.Status400BadRequest, ProblemContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status404NotFound, ProblemContentType);
-
-        // F-8.8: ротация секрета. Новое значение возвращается один раз и не кэшируется;
-        // уже установленные сессии продолжают работать (F-8.6 касается только отзыва).
-        app.MapPost("/api/tokens/{id}/rotate", async (
-            string id,
-            IMessageBus bus,
-            CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var result = await bus.InvokeAsync<RotateTokenResult>(
-                    new RotateTokenCommand(id),
-                    cancellationToken);
-
-                return new JsonResult<TokenDto>(
-                    result.Token,
-                    StatusCodes.Status200OK,
-                    JsonContentType,
-                    [new KeyValuePair<string, string>("Cache-Control", NoStoreHeader)]);
-            }
-            catch (Exception ex) when (TokenFailure(ex) is { } problem)
-            {
-                return problem;
-            }
-        })
-        .Produces<TokenDto>(StatusCodes.Status200OK, JsonContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status404NotFound, ProblemContentType);
-
-        // F-8.8 (исключение): полная ссылка для Telegram и полный секрет токена.
-        // Ссылку панель копирует в буфер обмена, секрет показывает при редактировании
-        // токена. Ответ запрещён к кэшированию, как и ответы создания/ротации.
-        app.MapGet("/api/tokens/{id}/link", async (
-            string id,
-            IMessageBus bus,
-            CancellationToken cancellationToken) =>
-        {
-            try
-            {
-                var link = await bus.InvokeAsync<TokenLinkDto>(
-                    new GetTokenLinkQuery(id),
-                    cancellationToken);
-
-                return new JsonResult<TokenLinkDto>(
-                    link,
-                    StatusCodes.Status200OK,
-                    JsonContentType,
-                    [new KeyValuePair<string, string>("Cache-Control", NoStoreHeader)]);
-            }
-            catch (Exception ex) when (TokenFailure(ex) is { } problem)
-            {
-                return problem;
-            }
-        })
-        .Produces<TokenLinkDto>(StatusCodes.Status200OK, JsonContentType)
-        .Produces<ProblemDetails>(StatusCodes.Status404NotFound, ProblemContentType);
-
-        // F-9.x: проверка доступности дата-центров прямо с хоста прокси. Проверяются
-        // четыре маршрута до каждого DC (прямой WebSocket, прямой TCP, CF-фронтинг,
-        // CF Worker), чтобы понять, какой путь реально открыт из сети развёртывания.
-        // Результаты — это видимость сети именно с сервера, а не с машины клиента.
-        app.MapPost("/api/dc-check", async (IMessageBus bus, CancellationToken cancellationToken) =>
-                Results.Json(
-                    await bus.InvokeAsync<DcCheckReport>(new RunDcCheckQuery(), cancellationToken),
-                    JsonOptions))
-            .Produces<DcCheckReport>(StatusCodes.Status200OK);
+        app.MapHealthEndpoints()
+            .MapMetricsEndpoints()
+            .MapConfigAndTokenEndpoints();
 
         // F-3.1: экспозиция Prometheus через prometheus-net. Значения снимаются со
         // счётчиков в before-collect колбэке реестра, поэтому формат и имена метрик
@@ -459,6 +131,8 @@ internal static class WebApiEndpoints
             context.Response.ContentType = AppConstants.Metrics.ContentType;
             await metrics.CollectAsync(context.Response.Body, context.RequestAborted);
         });
+
+        return app;
     }
 
     /// <summary>

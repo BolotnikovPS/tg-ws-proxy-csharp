@@ -144,7 +144,7 @@ public sealed partial class BotGateway
     /// <c>contacts.resolveUsername</c>, поэтому метод асинхронный. Найденный access_hash попадает
     /// в кэш, так что последующий <see cref="ResolveInputChannel"/> работает без сети.
     /// </summary>
-    private async Task<long> RequireGroupChatIdAsync(
+    private static async Task<long> RequireGroupChatIdAsync(
         MtProtoClient client,
         IReadOnlyDictionary<string, object> args,
         string methodName,
@@ -278,7 +278,7 @@ public sealed partial class BotGateway
     /// <c>contacts.resolveUsername</c>; найденный access_hash попадает в кэш, поэтому повторные
     /// вызовы к тому же каналу уже не ходят в сеть.
     /// </summary>
-    internal async Task<InputPeer> ResolvePeerAsync(
+    internal static async Task<InputPeer> ResolvePeerAsync(
         MtProtoClient client, IReadOnlyDictionary<string, object> args, long selfId, CancellationToken ct)
     {
         if (args != null && args.TryGetValue("peer", out var rawPeer) && rawPeer is JsonElement pe)
@@ -293,7 +293,7 @@ public sealed partial class BotGateway
     /// Асинхронный резолв пира по произвольному ключу chat_id (например, <c>from_chat_id</c>):
     /// username обрабатывается через <c>contacts.resolveUsername</c>, остальное — числовой резолв.
     /// </summary>
-    internal async Task<InputPeer> ResolvePeerAsync(
+    internal static async Task<InputPeer> ResolvePeerAsync(
         MtProtoClient client,
         IReadOnlyDictionary<string, object> args,
         long selfId,
@@ -321,7 +321,7 @@ public sealed partial class BotGateway
     /// равноправен числу. Если аргумент не username, возвращает число как есть
     /// (отсутствие — <see cref="long.MinValue"/>).
     /// </summary>
-    internal async Task<(long ChatId, long AccessHash)> ResolveChatIdAsync(
+    internal static async Task<(long ChatId, long AccessHash)> ResolveChatIdAsync(
         MtProtoClient client,
         IReadOnlyDictionary<string, object> args,
         string chatIdKey,

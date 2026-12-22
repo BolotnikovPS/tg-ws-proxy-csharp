@@ -760,7 +760,7 @@ public sealed partial class BotGateway
         }
 
         string alt = null;
-        bool mask = false;
+        var mask = false;
         if (attr is DocumentAttributeSticker s)
         {
             alt = s.alt;

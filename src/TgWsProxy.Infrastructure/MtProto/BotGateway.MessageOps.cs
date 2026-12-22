@@ -20,7 +20,7 @@ public sealed partial class BotGateway
     /// Резолв цели редактирования (peer + message_id) после валидации; требует selfId для self-пира.
     /// Асинхронный, потому что <c>chat_id</c> может быть username'ом (<c>contacts.resolveUsername</c>).
     /// </summary>
-    private async Task<(InputPeer Peer, int MessageId)> ResolveEditTargetAsync(
+    private static async Task<(InputPeer Peer, int MessageId)> ResolveEditTargetAsync(
         MtProtoClient client,
         IReadOnlyDictionary<string, object> args,
         long selfId,
@@ -386,7 +386,9 @@ public sealed partial class BotGateway
 
         var result = await connection.Client.InvokeAsync<UpdatesBase>(request, ct).ConfigureAwait(false);
         var forwarded = BuildForwardedMessage(result, toPeer, selfUser);
-        var newMessageId = Convert.ToInt32(forwarded["message_id"]);
+        // CA1305: message_id приходит из JSON как long/int/long-string; InvariantCulture,
+        // чтобы результат не зависел от культуры потока (tlv-разбор идёт в разных контекстах).
+        var newMessageId = Convert.ToInt32(forwarded["message_id"], System.Globalization.CultureInfo.InvariantCulture);
 
         // Caption (или reply_markup) заданы явно → применяем их к скопированному сообщению вторым шагом:
         // messages.editMessage по to_peer + новому message_id. Forward сам не умеет задавать caption/reply_markup.

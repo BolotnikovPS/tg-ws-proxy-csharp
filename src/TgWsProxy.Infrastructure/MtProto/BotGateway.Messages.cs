@@ -1,8 +1,8 @@
 #nullable disable
 using System.Text.Json;
+using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.MtProto.TL;
 using static TgWsProxy.Domain.AppConstants.BotApi;
-using TgWsProxy.Domain;
 
 namespace TgWsProxy.Infrastructure.MtProto;
 
@@ -160,48 +160,48 @@ public sealed partial class BotGateway
     private Task<BotApiResult> SendPhotoAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "photo", MediaType.Photo, "sendPhoto");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "photo", MediaType.Photo, "sendPhoto", ct);
 
     private Task<BotApiResult> SendDocumentAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "document", MediaType.Document, "sendDocument");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "document", MediaType.Document, "sendDocument", ct);
 
     private Task<BotApiResult> SendAudioAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "audio", MediaType.Audio, "sendAudio");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "audio", MediaType.Audio, "sendAudio", ct);
 
     private Task<BotApiResult> SendVideoAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "video", MediaType.Video, "sendVideo");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "video", MediaType.Video, "sendVideo", ct);
 
     private Task<BotApiResult> SendAnimationAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "animation", MediaType.Animation, "sendAnimation");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "animation", MediaType.Animation, "sendAnimation", ct);
 
     private Task<BotApiResult> SendVoiceAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "voice", MediaType.Voice, "sendVoice");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "voice", MediaType.Voice, "sendVoice", ct);
 
     private Task<BotApiResult> SendVideoNoteAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "video_note", MediaType.VideoNote, "sendVideoNote");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "video_note", MediaType.VideoNote, "sendVideoNote", ct);
 
     private Task<BotApiResult> SendStickerAsync(
         long botId, string botToken, int? apiId, string apiHash,
         IReadOnlyDictionary<string, object> args, CancellationToken ct)
-        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, ct, "sticker", MediaType.Sticker, "sendSticker");
+        => SendSingleMediaAsync(botId, botToken, apiId, apiHash, args, "sticker", MediaType.Sticker, "sendSticker", ct);
 
     /// <summary>Общий путь отправки одного медиа: upload (multipart) либо file_id, подпись, reply_to, reply_markup.</summary>
     private async Task<BotApiResult> SendSingleMediaAsync(
         long botId, string botToken, int? apiId, string apiHash,
-        IReadOnlyDictionary<string, object> args, CancellationToken ct,
-        string paramName, MediaType kind, string methodName)
+        IReadOnlyDictionary<string, object> args,
+        string paramName, MediaType kind, string methodName, CancellationToken ct)
     {
         var media = ReadMediaArg(args, paramName);
         if (media == null)

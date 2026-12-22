@@ -13,10 +13,6 @@ namespace TgWsProxy.Infrastructure.Metrics;
 /// </summary>
 public sealed class MetricsHistory : ITimeseriesBufferConfigurator, ITimeseriesReader
 {
-
-
-
-
     private readonly Lock sync = new();
     private Sample[] samples;
     private int capacityPoints;

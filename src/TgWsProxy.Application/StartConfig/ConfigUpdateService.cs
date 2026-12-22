@@ -32,6 +32,13 @@ public sealed class ConfigUpdateService(
     /// <summary>
     /// Ключи, применяемые к работающим подсистемам без перезапуска слушателя (F-2.11, § 4).
     /// </summary>
+    /// <remarks>
+    /// Ключи ниже сравниваются с путями из <see cref="Diff"/>, а те строятся по JSON-именам
+    /// (<c>JsonPropertyName</c> или camelCase свойства): <c>mtProto.*</c> в конфиге выглядит как
+    /// <c>mtproto.*</c>. Опечатка в регистре не ломает сборку — ключ просто перестаёт попадать
+    /// в набор, и правка через PUT /api/config молча игнорируется. Инвариант проверяется
+    /// тестом ConfigKeyCoverageTests.EveryConfigKeyIsClassified.
+    /// </remarks>
     private static readonly HashSet<string> HotKeys =
     [
         with(StringComparer.Ordinal),
@@ -54,6 +61,8 @@ public sealed class ConfigUpdateService(
         "webProxy.maxStreams",
         "webProxy.maxPendingBytesPerSession",
         "webProxy.maxPendingItemsPerSession",
+        // Таймаут простоя читается при выделении сессии, поэтому применяется к новым сессиям.
+        "webProxy.idleSessionTimeoutSeconds",
         "stats.enabled",
         "stats.ttlSeconds",
         "stats.maxPeers",

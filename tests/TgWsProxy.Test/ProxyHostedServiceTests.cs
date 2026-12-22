@@ -112,17 +112,39 @@ public class ProxyHostedServiceTests
         {
             RunBehavior = _ => Task.FromException(new InvalidOperationException("boom")),
         };
-        var lifetime = new StubApplicationLifetime();
-        var (service, _) = CreateService(server, log, lifetime: lifetime);
+        var fatal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (service, _) = CreateService(server, log, fatalStop: () => fatal.TrySetResult(true));
         await using var _service = service;
 
         await service.StartAsync(CancellationToken.None);
         await service.Completion;
 
-        // Авария цикла приёма помечается, чтобы точка входа вернула код 1,
-        // и останавливает хост (ApplicationStopping), чтобы app.RunAsync() вернулся.
+        // Авария цикла приёма завершает процесс с кодом 1 (P1-1): «зелёный» процесс
+        // с мёртвым прокси вводил бы в заблуждение healthcheck и супервизор.
         Assert.True(service.Faulted);
-        Assert.True(lifetime.ApplicationStopping.IsCancellationRequested);
+        Assert.True(fatal.Task.IsCompleted);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task FaultedOnBindFailure_StopsProcess()
+    {
+        var log = new CallLog();
+        // Первичная привязка занятого порта теперь пробрасывается из Run (P1-1).
+        var server = new StubProxyServer
+        {
+            RunBehavior = _ => Task.FromException(new SocketException((int)SocketError.AddressAlreadyInUse)),
+        };
+        var fatal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (service, _) = CreateService(server, log, fatalStop: () => fatal.TrySetResult(true));
+        await using var _service = service;
+
+        await service.StartAsync(CancellationToken.None);
+        await service.Completion;
+
+        Assert.True(service.Faulted);
+        Assert.True(fatal.Task.IsCompleted);
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -148,7 +170,7 @@ public class ProxyHostedServiceTests
         CallLog log,
         IActiveSessionRegistry? sessions = null,
         Config? config = null,
-        IHostApplicationLifetime? lifetime = null)
+        Action? fatalStop = null)
     {
         var history = new MetricsHistory();
         var liveConfig = config ?? new Config();
@@ -166,8 +188,11 @@ public class ProxyHostedServiceTests
             history,
             liveConfig,
             ConfigDefaults.ParseDcIpList(liveConfig.MtProto.DcIp),
-            lifetime ?? new StubApplicationLifetime(),
-            NullLogger<ProxyHostedService>.Instance);
+            NullLogger<ProxyHostedService>.Instance)
+        {
+            // Авария прокси по умолчанию не должна завершать процесс тестового хоста.
+            FatalStop = fatalStop ?? (static () => { })
+        };
         return (service, history);
     }
 
@@ -339,7 +364,8 @@ public class ProxyHostedServiceTests
             => Task.FromResult<(IRawWebSocket Ws, string Name)?>(null);
     }
 
-    private sealed class StubCfDomainRefresher(CallLog log) : ICfDomainRefresher    {
+    private sealed class StubCfDomainRefresher(CallLog log) : ICfDomainRefresher
+    {
         public void Start(CancellationToken cancellationToken) => log.Add("cfDomainRefresher.Start");
 
         public void StopRefresh() => log.Add("cfDomainRefresher.Stop");

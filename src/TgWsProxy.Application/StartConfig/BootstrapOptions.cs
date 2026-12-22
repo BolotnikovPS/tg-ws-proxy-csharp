@@ -13,7 +13,6 @@ namespace TgWsProxy.Application.StartConfig;
 /// </summary>
 public sealed record BootstrapOptions
 {
-
     /// <summary>Экземпляр для безаргументного запуска.</summary>
     public static readonly BootstrapOptions Empty = new();
 

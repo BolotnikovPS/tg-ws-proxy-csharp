@@ -9,9 +9,6 @@ namespace TgWsProxy.Application.Logic;
 /// </summary>
 internal static class PeerStatsAggregator
 {
-
-
-
     /// <summary>Нормализует параметр <c>group</c>; неизвестное значение трактуется как <c>pair</c>.</summary>
     public static string NormalizeGroup(string? group) => group?.Trim().ToLowerInvariant() switch
     {

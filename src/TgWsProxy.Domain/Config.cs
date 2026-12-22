@@ -7,6 +7,7 @@ public sealed class Config
     /// ссылок <c>t.me/proxy</c>, DC-апстримы и транспорт WSS-пула.
     /// Категории ключей блока см. <see cref="MtProtoConfig"/>.
     /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("mtproto")]
     public MtProtoConfig MtProto { get; set; } = new MtProtoConfig();
 
     /// <summary>

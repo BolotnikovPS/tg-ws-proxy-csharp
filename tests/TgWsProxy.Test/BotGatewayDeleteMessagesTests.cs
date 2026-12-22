@@ -24,7 +24,7 @@ public class BotGatewayDeleteMessagesTests
         return args;
     }
 
-    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement Json(string json) => JsonElement.Parse(json);
 
     [Fact]
     public void ReadIntListArg_ParsesJsonArrayOfNumbers()

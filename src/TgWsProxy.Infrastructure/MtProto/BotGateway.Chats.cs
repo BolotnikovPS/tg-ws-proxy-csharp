@@ -165,7 +165,7 @@ public sealed partial class BotGateway
     /// </summary>
     private static Dictionary<string, object> BuildChatMember(
         long userId,
-        IReadOnlyDictionary<long, User> users,
+        Dictionary<long, User> users,
         string status,
         string customTitle = null,
         long? untilDate = null,
@@ -406,7 +406,7 @@ public sealed partial class BotGateway
                 return BotApiResult.Fail(400, "Bad Request: chat not found");
             }
 
-            return BotApiResult.Success(new object[0]);
+            return BotApiResult.Success(Array.Empty<object>());
         }
 
         if (chatId <= -1000000000000L)

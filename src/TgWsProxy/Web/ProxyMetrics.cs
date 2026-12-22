@@ -4,6 +4,7 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.WebProxy;
 using static TgWsProxy.Domain.AppConstants.Metrics;
 
 namespace TgWsProxy.Web;
@@ -23,9 +24,6 @@ namespace TgWsProxy.Web;
 /// </remarks>
 internal sealed class ProxyMetrics
 {
-
-
-
     private static readonly (string Name, string Help)[] GlobalCounters =
     [
         ("connections_total", "Total accepted proxy connections, including rejected ones."),
@@ -69,6 +67,11 @@ internal sealed class ProxyMetrics
     private readonly Gauge peerConnectionsActive;
     private readonly Counter botapiRequestsTotal;
     private readonly Counter botapiRequestErrorsTotal;
+    private readonly Gauge listenerUp;
+    private readonly Counter listenerRestarts;
+    private readonly Gauge webProxySessions;
+    private readonly IListenerController? listener;
+    private readonly WebProxySessionManager? sessionManager;
 
     // Пары (ip, token), по которым метрики уже экспортированы: нужны, чтобы
     // снимать серии, выпавшие из top-N или исчезнувшие из реестра (N-12).
@@ -81,12 +84,29 @@ internal sealed class ProxyMetrics
     /// <param name="peerStats">Реестр статистики по парам (IP, токен).</param>
     /// <param name="snapshotCache">Кэш снимка реестра «IP, токен» (P0-2).</param>
     /// <param name="config">Действующая конфигурация (влияет на состав серий).</param>
-    public ProxyMetrics(IProxyStats stats, IPeerStatsRegistry peerStats, PeerStatsSnapshotCache snapshotCache, Config config)
+    /// <param name="listener">
+    /// Контроллер листенера (P2-3): даёт состояние и число перезапусков. Необязателен:
+    /// тестовый хост может не поднимать <c>ProxyHostedService</c>, тогда соответствующие
+    /// серии экспортируются нулями и это явно видно в <c>/metrics</c>.
+    /// </param>
+    /// <param name="sessionManager">
+    /// Менеджер сессий WEB-моста (P2-3). Необязателен по той же причине; без него
+    /// счётчик активных сессий моста равен нулю.
+    /// </param>
+    public ProxyMetrics(
+        IProxyStats stats,
+        IPeerStatsRegistry peerStats,
+        PeerStatsSnapshotCache snapshotCache,
+        Config config,
+        IListenerController? listener = null,
+        WebProxySessionManager? sessionManager = null)
     {
         this.stats = stats;
         this.peerStats = peerStats;
         this.snapshotCache = snapshotCache;
         this.config = config;
+        this.listener = listener;
+        this.sessionManager = sessionManager;
         factory = Metrics.WithCustomRegistry(Registry);
 
         foreach (var (name, help) in GlobalCounters)
@@ -127,6 +147,16 @@ internal sealed class ProxyMetrics
             "healthcheck_duration_seconds",
             "Duration of each ASP.NET Core health check in seconds.",
             ["name"]);
+
+        listenerUp = CreateGauge(
+            $"{Prefix}_listener_up",
+            "1 when the proxy listener accepts new connections, 0 when it is restarting or unavailable.");
+        listenerRestarts = CreateCounter(
+            $"{Prefix}_listener_restarts_total",
+            "Listener rebinds performed since process start.");
+        webProxySessions = CreateGauge(
+            $"{Prefix}_webproxy_sessions",
+            "Active WEB proxy bridge sessions.");
 
         Registry.AddBeforeCollectCallback(Update);
     }
@@ -197,6 +227,17 @@ internal sealed class ProxyMetrics
         uptimeSeconds.Set(uptime.Elapsed.TotalSeconds);
         connectionsActive.Set(snapshot.ConnectionsActive);
         peerTracked.Set(peerStats.TrackedPeers);
+
+        // P2-3: состояние листенера и число его перезапусков. Раньше эти величины
+        // были видны только в логе старта и в /healthz, поэтому «листенер ушёл в
+        // вечный рестарт» не отражался ни на одном графике.
+        listenerUp.Set(listener is null || listener.State == ListenerState.Listening ? 1 : 0);
+        if (listener is not null)
+        {
+            listenerRestarts.IncTo(listener.RestartCount);
+        }
+
+        webProxySessions.Set(sessionManager?.SessionCount ?? 0);
 
         UpdatePeers();
     }

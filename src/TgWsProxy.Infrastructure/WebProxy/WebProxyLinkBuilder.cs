@@ -19,9 +19,6 @@ namespace TgWsProxy.Infrastructure.WebProxy;
 /// </summary>
 public static class WebProxyLinkBuilder
 {
-
-
-
     /// <summary>
     /// Внешний домен для ссылок Telegram: <see cref="WebProxyConfig.PublicHost"/>.
     /// Служебные адреса (<c>0.0.0.0</c>, <c>::</c>, …) и IP-литералы снаружи недостижимы

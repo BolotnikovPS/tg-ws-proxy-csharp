@@ -15,8 +15,6 @@ namespace TgWsProxy.Application.StartConfig;
 /// </summary>
 public static class TokenBootstrap
 {
-
-
     /// <summary>
     /// Дополняет конфигурацию до работоспособного набора токенов: заполняет пропущенные
     /// идентификаторы, имена, секреты и время создания, а при пустом списке создаёт токен

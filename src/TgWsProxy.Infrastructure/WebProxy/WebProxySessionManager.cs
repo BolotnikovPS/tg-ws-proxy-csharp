@@ -189,7 +189,7 @@ public sealed class WebProxySessionManager(
         }
 
         ReleaseSessionSlot(record.Peer);
-        _ = record.Session.DisposeAsync().AsTask();
+        using var _ = record.Session.DisposeAsync().AsTask();
         record.Lease.Dispose();
         return true;
     }

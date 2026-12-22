@@ -126,6 +126,26 @@ public sealed class WebApiEndpointsTests
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("# TYPE tgwsproxy_connections_active gauge", body, StringComparison.Ordinal);
         Assert.Contains("tgwsproxy_uptime_seconds ", body, StringComparison.Ordinal);
+        // P2-3: листенер и WEB-мост тоже попадают в экспозицию.
+        Assert.Contains("# TYPE tgwsproxy_listener_up gauge", body, StringComparison.Ordinal);
+        Assert.Contains("# TYPE tgwsproxy_listener_restarts_total counter", body, StringComparison.Ordinal);
+        Assert.Contains("# TYPE tgwsproxy_webproxy_sessions gauge", body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// P2-3: <c>listener_up</c> обязан отражать состояние контроллера, иначе график
+    /// «листенер жив» бесполезен. Проверяются оба состояния.
+    /// </summary>
+    [Fact]
+    public async Task Metrics_ListenerUp_Reflects_Listener_State()
+    {
+        await using var up = await StartAppAsync(listening: true);
+        var upBody = await up.Client.GetStringAsync("/metrics");
+        Assert.Contains("tgwsproxy_listener_up 1", upBody, StringComparison.Ordinal);
+
+        await using var down = await StartAppAsync(listening: false);
+        var downBody = await down.Client.GetStringAsync("/metrics");
+        Assert.Contains("tgwsproxy_listener_up 0", downBody, StringComparison.Ordinal);
     }
 
     [Fact]

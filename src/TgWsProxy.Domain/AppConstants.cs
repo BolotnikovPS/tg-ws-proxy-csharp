@@ -299,24 +299,30 @@ public static class AppConstants
     /// </summary>
     public static class Carrier
     {
-    /// <summary>Предел тела <c>POST /session</c> — единственный HELLO-кадр (8 + 1 байт).</summary>
-    public const int MaxCreateBodyBytes = 64;
+        /// <summary>Предел тела <c>POST /session</c> — единственный HELLO-кадр (8 + 1 байт).</summary>
+        public const int MaxCreateBodyBytes = 64;
 
-    /// <summary>Предел тела <c>POST /up</c> (2 МиБ).</summary>
-    public const int MaxBodyBytes = 2 * 1024 * 1024;
+        /// <summary>Предел тела <c>POST /up</c> (2 МиБ).</summary>
+        public const int MaxBodyBytes = 2 * 1024 * 1024;
 
-    /// <summary>Предел нисходящего батча и <c>batchLimit</c> bridge-страницы (2 МиБ).</summary>
-    public const int CarrierBatchBytes = 2 * 1024 * 1024;
+        /// <summary>Предел нисходящего батча и <c>batchLimit</c> bridge-страницы (2 МиБ).</summary>
+        public const int CarrierBatchBytes = 2 * 1024 * 1024;
 
-    /// <summary>Политика Permissions-Policy для bridge-страницы.</summary>
-    public const string PermissionsPolicy =
-        "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()";
+        /// <summary>
+        /// Стартовый размер буфера чтения тела, когда Content-Length не объявлен (chunked).
+        /// Дальше буфер удваивается до <see cref="MaxBodyBytes"/>.
+        /// </summary>
+        public const int InitialBodyBufferBytes = 64 * 1024;
 
-    /// <summary>Префикс WS-подпротокола носителя (<c>Sec-WebSocket-Protocol</c>).</summary>
-    public const string WebSocketProtocolPrefix = "tproxy-v1.";
+        /// <summary>Политика Permissions-Policy для bridge-страницы.</summary>
+        public const string PermissionsPolicy =
+            "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()";
 
-    /// <summary>Префикс WS-подпротокола «полосы» носителя.</summary>
-    public const string WebSocketLaneProtocolPrefix = "tproxy-lane-v1.";
+        /// <summary>Префикс WS-подпротокола носителя (<c>Sec-WebSocket-Protocol</c>).</summary>
+        public const string WebSocketProtocolPrefix = "tproxy-v1.";
+
+        /// <summary>Префикс WS-подпротокола «полосы» носителя.</summary>
+        public const string WebSocketLaneProtocolPrefix = "tproxy-lane-v1.";
 
     }
 
@@ -688,15 +694,15 @@ public static class AppConstants
         /// <summary>Сегмент пути WEB-proxy carrier (<c>/api/v1/*</c>, шум request-logging).</summary>
         public const string ApiV1PathSegment = "/api/v1/";
 
-    /// <summary>Типы, чьи объекты целиком маскируются (защитная сетка <c>{@…}</c>).</summary>
-    public static readonly IReadOnlySet<string> SensitiveTypeNames =
-        new HashSet<string>(StringComparer.Ordinal)
-        {
+        /// <summary>Типы, чьи объекты целиком маскируются (защитная сетка <c>{@…}</c>).</summary>
+        public static readonly IReadOnlySet<string> SensitiveTypeNames =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
             "Config",
             "ConfigDto",
             "ProxyToken",
             "ProxyTokenEntry",
-        };
+            };
 
     }
 

@@ -3,10 +3,10 @@ using System.ComponentModel;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
+using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.MtProto;
 using TgWsProxy.Infrastructure.MtProto.TL;
 using TgWsProxy.Infrastructure.MtProto.TL.Abstractions;
-using TgWsProxy.Domain;
 
 namespace TgWsProxy.Infrastructure;
 
@@ -258,7 +258,7 @@ internal static partial class Extensions
             writer.WriteTLObject(msg.body);
             writer.BaseStream.Position = patchPos;
             writer.Write((int)(writer.BaseStream.Length - patchPos - 4));   // patch bytes field
-            _ = writer.Seek(0, SeekOrigin.End);
+            writer.Seek(0, SeekOrigin.End);
         }
     }
 
@@ -445,7 +445,7 @@ internal static partial class Extensions
         }
         while (++length % 4 != 0)
         {
-            _ = reader.ReadByte();
+            reader.ReadByte();
         }
 
         return bytes;

@@ -91,7 +91,7 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
         return new DcResult(dc, outcome.Ok, outcome.Ms, outcome.Err, null, null);
     }
 
-    private static async Task<DcResult> ProbeDirectTcpAsync(int dc, IReadOnlyDictionary<int, string> configured, CancellationToken ct)
+    private static async Task<DcResult> ProbeDirectTcpAsync(int dc, Dictionary<int, string> configured, CancellationToken ct)
     {
         var ip = configured.TryGetValue(dc, out var custom) && !string.IsNullOrEmpty(custom)
             ? custom
@@ -100,7 +100,7 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
         return new DcResult(dc, outcome.Ok, outcome.Ms, outcome.Err, null, ip);
     }
 
-    private async Task<DcResult> ProbeWorkerAsync(int dc, IReadOnlyList<string> domains, CancellationToken ct)
+    private async Task<DcResult> ProbeWorkerAsync(int dc, List<string> domains, CancellationToken ct)
     {
         if (domains.Count == 0)
         {
@@ -126,7 +126,7 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
 
     private async Task<DcResult> ProbeManyAsync(
         int dc,
-        IReadOnlyList<(string Host, string Sni, string Path)> targets,
+        List<(string Host, string Sni, string Path)> targets,
         CancellationToken ct)
     {
         var outcomes = await Task.WhenAll(targets.Select(t => ProbeWsAsync(t.Host, t.Sni, t.Path, ct))).ConfigureAwait(false);

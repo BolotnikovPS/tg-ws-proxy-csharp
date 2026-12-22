@@ -13,6 +13,8 @@ namespace TgWsProxy.Test;
 /// </summary>
 public class BotGatewayChatInfoTests
 {
+    private static readonly string[] ActiveUsernames = ["mybot", "mybot_alt"];
+
     [Fact]
     public void BuildBotFullInfo_MapsAllTrueFlags()
     {
@@ -70,7 +72,7 @@ public class BotGatewayChatInfoTests
         Assert.False((bool)dto["supports_join_request_queries"]);
         Assert.False((bool)dto["has_topic_sidebar"]);
         // Опциональные — только активные usernames и непустой placeholder
-        Assert.Equal(new[] { "mybot", "mybot_alt" }, Assert.IsType<string[]>(dto["active_usernames"]));
+        Assert.Equal(ActiveUsernames, Assert.IsType<string[]>(dto["active_usernames"]));
         Assert.Equal("search…", dto["inline_query_placeholder"]);
     }
 

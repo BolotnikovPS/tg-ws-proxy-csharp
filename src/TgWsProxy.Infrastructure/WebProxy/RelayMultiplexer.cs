@@ -195,8 +195,8 @@ internal sealed class RelayMultiplexer(
         if (bridge is not null)
         {
             // Наблюдаем исключения, чтобы не плодить unobserved task exceptions.
-            _ = bridge.ContinueWith(
-                static t => _ = t.Exception,
+            var res = bridge.ContinueWith(
+                static t => t.Exception,
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);

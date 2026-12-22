@@ -22,9 +22,6 @@ namespace TgWsProxy.Application.StartConfig;
 /// </summary>
 public static class ConfigFileLoader
 {
-
-
-
     /// <summary>
     /// Разрешает путь к файлу конфигурации.
     /// Явно указанный путь (<c>TGWS_CONFIG</c>) используется как есть, без проверки

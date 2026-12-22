@@ -157,7 +157,11 @@ public sealed class CfWorkerPoolTests
             new NullStats(),
             NullLogger<CfWorkerPool>.Instance);
 
-    private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 3000)
+    // 10 s вместо 3 s: пул создаёт соединения в фоне, и при параллельном прогоне
+    // всего набора (xUnit запускает коллекции конкурентно) трёх секунд иногда не
+    // хватало — тест падал стабильно только под нагрузкой. Ожидание по условию
+    // не замедляет успешный путь, а запас убирает ложные падения CI.
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 10000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (DateTime.UtcNow < deadline)

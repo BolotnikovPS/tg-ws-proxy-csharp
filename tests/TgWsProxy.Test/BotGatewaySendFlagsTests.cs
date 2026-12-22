@@ -50,7 +50,7 @@ public class BotGatewaySendFlagsTests
     {
         var args = new Dictionary<string, object>
         {
-            ["link_preview_options"] = JsonDocument.Parse(json).RootElement.Clone(),
+            ["link_preview_options"] = JsonElement.Parse(json),
         };
 
         Assert.Equal(expected, BotGateway.ReadNoWebpageFlag(args));
@@ -77,7 +77,7 @@ public class BotGatewaySendFlagsTests
     {
         var args = new Dictionary<string, object>
         {
-            ["link_preview_options"] = JsonDocument.Parse("""{"is_disabled":false}""").RootElement.Clone(),
+            ["link_preview_options"] = JsonElement.Parse("""{"is_disabled":false}"""),
             ["disable_web_page_preview"] = true,
         };
 

@@ -22,7 +22,7 @@ public class BotGatewayReplyParametersTests
         return args;
     }
 
-    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement Json(string json) => JsonElement.Parse(json);
 
     [Fact]
     public void ReadReplyToArg_ReturnsNull_WhenNoReplyArgs()

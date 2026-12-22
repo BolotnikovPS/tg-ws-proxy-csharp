@@ -102,7 +102,11 @@ internal sealed class ProxyServer(
                 }
 
                 logger.LogError(ex, "Failed to bind listener on {Endpoint}", bindTarget);
-                return;
+
+                // Первичная привязка не удалась: прокси не работает, и тихий return оставил бы
+                // процесс живым со здоровым /healthz при мёртвом прокси. Пробрасываем ошибку,
+                // чтобы хост увидел аварию и завершился с кодом 1 (P1-1).
+                throw;
             }
 
             if (rebindPending)
@@ -494,7 +498,7 @@ internal sealed class ProxyServer(
     }
 
     private static void ObserveFailure(Task task)
-        => _ = task.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        => task.ContinueWith(static t => t.Exception, TaskScheduler.Default);
 
     /// <summary>
     /// Пишет в лог параметры запуска и готовые ссылки подключения для Telegram
@@ -503,13 +507,7 @@ internal sealed class ProxyServer(
     /// </summary>
     internal Task LogLinks()
     {
-        var linkHost = GetLinkHost();
         var ftls = cfg.FakeTlsDomain;
-        var domainHex = "";
-        if (!string.IsNullOrWhiteSpace(ftls))
-        {
-            domainHex = Convert.ToHexString(System.Text.Encoding.ASCII.GetBytes(ftls)).ToLowerInvariant();
-        }
 
         logger.LogInformation("{Sep}", new string('=', 60));
         logger.LogInformation("  Telegram MTProto WS Bridge Proxy");
@@ -532,32 +530,16 @@ internal sealed class ProxyServer(
 
         foreach (var token in enabled)
         {
-            var ddLink = $"tg://proxy?server={linkHost}&port={cfg.MtProto.Port}&secret=dd{token.Secret}";
+            // Ссылки содержат секрет в открытом виде (dd/ee — это hex секрета), поэтому
+            // в лог они не пишутся: N-8/§3.4 запрещает секреты в логах, а логи уезжают
+            // в файлы, journald и OTel. Печатается только маска, чтобы оператор понимал,
+            // какой токен включён; готовые ссылки отдаёт защищённый API
+            // GET /api/tokens/{id}/link (Bearer + Cache-Control: no-store) и панель.
             logger.LogInformation("  [{Name}] secret={Masked}", token.Name, SecretMask.Mask(token.Secret));
-            logger.LogInformation("  [{Name}] dd: {Link}", token.Name, ddLink);
-            if (domainHex.Length > 0)
-            {
-                var eeLink = $"tg://proxy?server={linkHost}&port={cfg.MtProto.Port}&secret=ee{token.Secret}{domainHex}";
-                logger.LogInformation("  [{Name}] ee: {Link}", token.Name, eeLink);
-            }
-
-            // WEB proxy (browser-relay) ссылка — только если bridge включён и внешний адрес
-            // задан. Ссылка-приглашение строится по шаблону Telegram (t.me/webproxy);
-            // deep-link tg://webproxy печатается рядом, чтобы клиент можно было открыть
-            // напрямую, пока маршрут t.me/webproxy не зарегистрирован. Bridge-URL
-            // (с capability) в лог не попадает: capability не логируется (N-W.4/§3.4).
-            if (cfg.WebProxy.Enabled)
-            {
-                var webLink = WebProxyLinkBuilder.BuildShareLink(cfg, token);
-                if (webLink is not null)
-                {
-                    logger.LogInformation("  [{Name}] web: {Link}", token.Name, webLink);
-                    if (WebProxyLinkBuilder.BuildDeepLink(cfg, token) is { } deepLink)
-                    {
-                        logger.LogInformation("  [{Name}] web (tg): {Link}", token.Name, deepLink);
-                    }
-                }
-            }
+            logger.LogInformation(
+                "  [{Name}] link:     GET /api/tokens/{Id}/link (Bearer, Cache-Control: no-store)",
+                token.Name,
+                token.Id);
         }
 
         if (!string.IsNullOrWhiteSpace(ftls))
@@ -613,21 +595,4 @@ internal sealed class ProxyServer(
         return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Подбирает адрес для ссылки подключения: слушатель всегда привязан ко всем
-    /// интерфейсам, поэтому определяется исходящий локальный IP (порт upstream <c>get_link_host</c>).
-    /// </summary>
-    private static string GetLinkHost()
-    {
-        try
-        {
-            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            probe.Connect(new IPEndPoint(IPAddress.Parse("8.8.8.8"), 80));
-            return (probe.LocalEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
-        }
-        catch (SocketException)
-        {
-            return "127.0.0.1";
-        }
-    }
 }

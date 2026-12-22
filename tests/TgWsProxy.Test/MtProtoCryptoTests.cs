@@ -22,6 +22,7 @@ public class MtProtoCryptoTests
 
         var (key, iv) = MtProtoCrypto.ConstructTmpAESKeyIV(serverNonce, newNonce);
 
+        // CA5350: SHA-1 здесь — часть тестируемой спецификации MTProto, а не выбор реализации.
         var hNewServer = SHA1.HashData(Concat(newNonce, serverNonce)); // SHA1(new_nonce + server_nonce)
         var hServerNew = SHA1.HashData(Concat(serverNonce, newNonce)); // SHA1(server_nonce + new_nonce)
         var hNewNew = SHA1.HashData(Concat(newNonce, newNonce));       // SHA1(new_nonce + new_nonce)

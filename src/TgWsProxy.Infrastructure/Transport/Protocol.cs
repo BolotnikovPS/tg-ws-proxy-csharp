@@ -8,16 +8,6 @@ namespace TgWsProxy.Infrastructure.Transport;
 /// </summary>
 public static class Protocol
 {
-
-
-
-
-
-
-
-
-
-
     /// <summary>Байты proto tag для abridged-протокола (PROTO_TAG_ABRIDGED).</summary>
     public static readonly byte[] ProtoTagAbridged = [0xEF, 0xEF, 0xEF, 0xEF];
 

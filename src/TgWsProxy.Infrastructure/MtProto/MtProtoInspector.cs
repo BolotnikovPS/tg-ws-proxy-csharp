@@ -59,6 +59,7 @@ internal sealed class MtProtoInspector(ILogger<MtProtoInspector> logger) : IMtPr
         else
         {
             logger.LogDebug("MTProto: unknown proto tag {Tag}", Convert.ToHexString(protoTag));
+
             return null;
         }
 

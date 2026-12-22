@@ -1,10 +1,5 @@
-using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Text.Json;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.MtProto;
 
@@ -221,9 +216,6 @@ internal static class BotApiEndpoints
 
     private static async Task HandleFileAsync(HttpContext ctx, string token, string filePath, BotGateway gateway)
     {
-        // file_path — случайная неотгадываемая строка, поэтому token здесь не проверяется.
-        _ = token;
-
         if (gateway.TryGetFile(filePath, out var data, out var contentType))
         {
             ctx.Response.StatusCode = StatusCodes.Status200OK;

@@ -840,7 +840,7 @@ public partial class JsonArray
         var sb = new StringBuilder().Append('[');
         for (var i = 0; i < value.Length; i++)
         {
-            _ = sb.Append(i == 0 ? "" : ",").Append(value[i]);
+            sb.Append(i == 0 ? "" : ",").Append(value[i]);
         }
 
         return sb.Append(']').ToString();
@@ -878,7 +878,7 @@ public partial class JsonObject
         var sb = new StringBuilder().Append('{');
         for (var i = 0; i < value.Length; i++)
         {
-            _ = sb.Append(i == 0 ? "" : ",").Append(value[i]);
+            sb.Append(i == 0 ? "" : ",").Append(value[i]);
         }
 
         return sb.Append('}').ToString();

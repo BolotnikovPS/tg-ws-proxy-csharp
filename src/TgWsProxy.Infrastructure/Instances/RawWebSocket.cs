@@ -258,8 +258,12 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
     private async Task<bool> TryDisposeTransportAsync()
     {
         var dispose = transport.DisposeAsync().AsTask();
+
+        // CA2027: таймер снимается через using — иначе при быстром Dispose он живёт
+        // до истечения CloseTimeoutSeconds и держит таймер на каждое закрытое соединение.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(CloseTimeoutSeconds));
         var completed = await Task
-            .WhenAny(dispose, Task.Delay(TimeSpan.FromSeconds(CloseTimeoutSeconds)))
+            .WhenAny(dispose, Task.Delay(Timeout.Infinite, limit.Token))
             .ConfigureAwait(false);
         if (completed != dispose)
         {

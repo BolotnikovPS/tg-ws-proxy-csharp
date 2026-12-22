@@ -17,7 +17,7 @@ using TgWsProxy.Web;
 // Версия сборки нужна глобальному энричеру Serilog (Version) и Swagger-документу.
 // InformationalVersion хранит ровно то, что указано в <Version>, без суффикса «+hash».
 var appVersion = typeof(Program).Assembly
-    .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion
+    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
     .Split('+')[0] ?? "unknown";
 
 try
@@ -200,10 +200,9 @@ if (cfg.EnableSwagger)
 
 // Bridge WEB proxy регистрируется до панели, чтобы перехватывать GET / на bridge-порту
 // раньше UseDefaultFiles панели (разные порты — общий хост).
-app.MapWebProxyBridge();
-app.MapWebApiEndpoints();
-app.MapBotApi(cfg);
-
+app.MapWebProxyBridge()
+    .MapWebApiEndpoints()
+    .MapBotApi(cfg);
 
 using var runtimeLoggerFactory = app.Services.GetRequiredService<ILoggerFactory>();
 var runtimeLogger = runtimeLoggerFactory.CreateLogger("runtime");
