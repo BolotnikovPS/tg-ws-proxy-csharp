@@ -11,6 +11,8 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Exceptions;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.Ws;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
@@ -21,11 +23,7 @@ namespace TgWsProxy.Infrastructure.Instances;
 /// </summary>
 internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, Config cfg) : IRawWebSocketFactory
 {
-    /// <summary>Верхняя граница на TCP+TLS фазу (как upstream <c>min(timeout, 10)</c>).</summary>
-    private const double TcpTlsHandshakeCapSeconds = 10;
 
-    /// <summary>Максимальный размер блока чтения заголовков ответа.</summary>
-    private const int HeaderReadChunk = 8 * 1024;
 
     public async Task<IRawWebSocket> Connect(
         string ip,
@@ -36,10 +34,10 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
         bool secure = true,
         string? sni = null)
     {
-        var handshakeTimeout = timeout ?? TimeSpan.FromSeconds(cfg.WsConnectTimeoutSeconds);
+        var handshakeTimeout = timeout ?? TimeSpan.FromSeconds(cfg.MtProto.WsConnectTimeoutSeconds);
         var establishTimeout = TimeSpan.FromSeconds(Math.Min(handshakeTimeout.TotalSeconds, TcpTlsHandshakeCapSeconds));
-        var socketBuf = Math.Max(4, cfg.SocketBufferKb) * 1024;
-        var port = secure ? Protocol.WsPort : Protocol.WsPlainPort;
+        var socketBuf = Math.Max(4, cfg.MtProto.SocketBufferKb) * 1024;
+        var port = secure ? AppConstants.Protocol.WsPort : AppConstants.Protocol.WsPlainPort;
 
         // Upstream отдаёт host прямо в asyncio.open_connection, который резолвит DNS сам.
         // Здесь host — это либо литеральный IP (--dc-ip, пул WS), либо домен
@@ -86,7 +84,7 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
                 var fronting = sni is not null;
                 var ssl = new SslStream(networkStream, false, (_, _, _, sslPolicyErrors) =>
                 {
-                    if (cfg.AllowInvalidCertificates)
+                    if (cfg.MtProto.AllowInvalidCertificates)
                     {
                         return true;
                     }
@@ -149,7 +147,7 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
                 throw;
             }
 
-            var (lines, leftover) = await ReadResponseHead(transport, handshakeTimeout, scope, domain);
+            var (lines, leftover) = await ReadResponseHead(transport, handshakeTimeout, domain);
 
             if (lines.Count == 0 || !lines[0].Contains(" 101 "))
             {
@@ -162,11 +160,11 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
 
             // Байты, попавшие в буфер вместе с заголовками, отдаём обратно потоку,
             // иначе потеряем начало первых WS-фреймов.
-            Stream wsTransport = leftover.Length > 0
+            var wsTransport = leftover.Length > 0
                 ? new PrebufferedStream(transport, leftover)
                 : transport;
 
-            return new RawWebSocket(client, wsTransport, scope, logger, cfg.WsMaxFrameBytes);
+            return new RawWebSocket(client, wsTransport, scope, logger, cfg.MtProto.WsMaxFrameBytes);
         }
         catch
         {
@@ -183,7 +181,6 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
     private static async Task<(List<string> Lines, byte[] Leftover)> ReadResponseHead(
         Stream transport,
         TimeSpan timeout,
-        string scope,
         string domain)
     {
         // Заголовки читаются на каждом новом WS-соединении (в том числе при прогреве пула),
@@ -324,13 +321,8 @@ internal sealed class RawWebSocketFactory(ILogger<RawWebSocketFactory> logger, C
             using var dnsCts = new CancellationTokenSource(timeout);
             var addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token).ConfigureAwait(false);
 
-            var chosen = Array.Find(addresses, a => a.AddressFamily == AddressFamily.InterNetwork)
-                         ?? Array.Find(addresses, a => a.AddressFamily == AddressFamily.InterNetworkV6);
-            if (chosen is null)
-            {
-                throw new SocketException((int)SocketError.HostNotFound);
-            }
-
+            var chosen = (Array.Find(addresses, a => a.AddressFamily == AddressFamily.InterNetwork)
+                         ?? Array.Find(addresses, a => a.AddressFamily == AddressFamily.InterNetworkV6)) ?? throw new SocketException((int)SocketError.HostNotFound);
             logger.LogDebug("[{Scope}] Resolved {Host} -> {Address} ({Domain})", scope, host, chosen, domain);
             return chosen;
         }

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Prometheus;
 using TgWsProxy.Application.Abstractions;
+using TgWsProxy.Application.Logic;
 using TgWsProxy.Application.StartConfig;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
@@ -11,11 +12,11 @@ namespace TgWsProxy.Web;
 /// Проверка живости процесса (F-3.4): отвечает Healthy, пока обслуживается сам
 /// HTTP-запрос. Используется как liveness-проверка <c>/healthz</c>.
 /// </summary>
-public sealed class SelfHealthCheck : IHealthCheck
+internal sealed class SelfHealthCheck : IHealthCheck
 {
     /// <inheritdoc />
     public Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, CancellationToken cancellationToken = default)
+        HealthCheckContext context, CancellationToken cancellationToken)
         => Task.FromResult(HealthCheckResult.Healthy("process is alive"));
 }
 
@@ -24,11 +25,11 @@ public sealed class SelfHealthCheck : IHealthCheck
 /// состояние Degraded; если слушатель не поднят — Unhealthy.
 /// </summary>
 /// <param name="listener">Контроллер слушателя.</param>
-public sealed class ListenerHealthCheck(IListenerController listener) : IHealthCheck
+internal sealed class ListenerHealthCheck(IListenerController listener) : IHealthCheck
 {
     /// <inheritdoc />
     public Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, CancellationToken cancellationToken = default)
+        HealthCheckContext context, CancellationToken cancellationToken)
     {
         var state = listener.State;
 
@@ -47,11 +48,11 @@ public sealed class ListenerHealthCheck(IListenerController listener) : IHealthC
 /// </summary>
 /// <param name="config">Действующая конфигурация.</param>
 /// <param name="runtime">Сведения о файле конфигурации.</param>
-public sealed class ConfigHealthCheck(Config config, ConfigRuntime runtime) : IHealthCheck
+internal sealed class ConfigHealthCheck(Config config, ConfigRuntime runtime) : IHealthCheck
 {
     /// <inheritdoc />
     public Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, CancellationToken cancellationToken = default)
+        HealthCheckContext context, CancellationToken cancellationToken)
     {
         try
         {
@@ -63,7 +64,7 @@ public sealed class ConfigHealthCheck(Config config, ConfigRuntime runtime) : IH
                 "configuration is invalid", exception));
         }
 
-        // Путь может быть относительным (--config config.json): GetDirectoryName вернул бы
+        // Путь может быть относительным (например, ./config.json из TGWS_CONFIG): GetDirectoryName вернул бы
         // пустую строку, и проверка ложно сообщала бы об отсутствии каталога.
         var path = Path.GetFullPath(runtime.Path);
         if (File.Exists(path))
@@ -111,11 +112,11 @@ public sealed class ConfigHealthCheck(Config config, ConfigRuntime runtime) : IH
 /// означает потерю данных мониторинга, поэтому состояние Degraded.
 /// </summary>
 /// <param name="peerStats">Реестр статистики по парам (IP, токен).</param>
-public sealed class PeerStatsHealthCheck(IPeerStatsRegistry peerStats) : IHealthCheck
+internal sealed class PeerStatsHealthCheck(IPeerStatsRegistry peerStats) : IHealthCheck
 {
     /// <inheritdoc />
     public Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, CancellationToken cancellationToken = default)
+        HealthCheckContext context, CancellationToken cancellationToken)
     {
         var overflow = peerStats.OverflowCount;
 
@@ -132,23 +133,19 @@ public sealed class PeerStatsHealthCheck(IPeerStatsRegistry peerStats) : IHealth
 /// «слушает». Выключенный bridge не влияет на readiness.
 /// </summary>
 /// <param name="config">Действующая конфигурация.</param>
-public sealed class WebProxyHealthCheck(Config config) : IHealthCheck
+internal sealed class WebProxyHealthCheck(Config config) : IHealthCheck
 {
     /// <inheritdoc />
     public Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, CancellationToken cancellationToken = default)
+        HealthCheckContext context, CancellationToken cancellationToken)
     {
-        if (!config.WebProxyEnabled)
+        if (!config.WebProxy.Enabled)
         {
             return Task.FromResult(HealthCheckResult.Healthy("web-proxy bridge is disabled"));
         }
 
-        var host = string.IsNullOrEmpty(config.WebProxyPublicHost)
-            ? config.WebProxyHost
-            : config.WebProxyPublicHost;
-
         return Task.FromResult(HealthCheckResult.Healthy(
-            $"web-proxy bridge listening on https://{host}:{config.WebProxyPort}{config.WebProxyBasePath}"));
+            $"web-proxy bridge listening on local port {config.WebProxy.Port}, public host{config.WebProxy.PublicHost}, base path {config.WebProxy.BasePath}"));
     }
 }
 
@@ -160,24 +157,17 @@ public sealed class WebProxyHealthCheck(Config config) : IHealthCheck
 /// (в переданный <see cref="PrometheusHealthCheckPublisherOptions.Gauge"/>),
 /// поэтому длительность проверок снимается здесь, в реестре того же приложения.
 /// </remarks>
-/// <param name="healthCheckService">Служба выполнения health check.</param>
 /// <param name="metrics">Реестр метрик приложения.</param>
-public sealed class HealthDurationPublisher(
-    HealthCheckService healthCheckService, ProxyMetrics metrics) : IHealthCheckPublisher
+internal sealed class HealthDurationPublisher(ProxyMetrics metrics) : IHealthCheckPublisher
 {
     /// <inheritdoc />
-    public async Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
+    public Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
     {
-        // Отчёт приходит от службы health check: публикатор статуса уже выполнил
-        // проверки, поэтому здесь остаётся только разложить длительности по меткам.
-        _ = healthCheckService;
-        _ = cancellationToken;
-
         foreach (var (name, entry) in report.Entries)
         {
             metrics.HealthDurationGauge.WithLabels(name).Set(entry.Duration.TotalSeconds);
         }
 
-        await Task.CompletedTask;
+        return Task.CompletedTask;
     }
 }

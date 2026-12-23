@@ -5,10 +5,17 @@
 		<InternalsVisibleTo Include="TgWsProxy.Benchmarks" />
 	</ItemGroup>
 
-	<ItemGroup>
-		<!-- Microsoft.Extensions.Hosting.Abstractions (IHostedService и др.) входит в общий framework net11.0 — отдельный PackageReference не нужен (NU1510). -->
-	</ItemGroup>
-
+    <ItemGroup>
+        <Compile Update="Extensions.*.cs">
+            <DependentUpon>Extensions.cs</DependentUpon>
+        </Compile>
+        <Compile Update="**\Methods.*.cs">
+            <DependentUpon>\Methods.cs</DependentUpon>
+        </Compile>
+        <Compile Update="**\BotGateway.*.cs">
+            <DependentUpon>\BotGateway.cs</DependentUpon>
+        </Compile>
+    </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TgWsProxy.Application\TgWsProxy.Application.csproj" />
   </ItemGroup>

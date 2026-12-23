@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -14,6 +15,7 @@ using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
 using TgWsProxy.Infrastructure.Metrics;
 using TgWsProxy.Infrastructure.Session;
+using TgWsProxy.Infrastructure.WebProxy;
 using TgWsProxy.Web;
 
 namespace TgWsProxy.Test;
@@ -24,6 +26,9 @@ namespace TgWsProxy.Test;
 /// </summary>
 public sealed class WebApiEndpointsTests
 {
+    /// <summary>Тестовый токен панели: /api/* в тестах авторизуются этим токеном.</summary>
+    private const string TestApiToken = "test-token";
+
     [Theory]
     [InlineData("127.0.0.1", 8081, "http://127.0.0.1:8081")]
     [InlineData("localhost", 8081, "http://localhost:8081")]
@@ -35,10 +40,7 @@ public sealed class WebApiEndpointsTests
     [InlineData("[::]", 8081, "http://[::]:8081")]
     [InlineData("::1", 8081, "http://[::1]:8081")]
     [InlineData("127.0.0.1", 0, "http://127.0.0.1:0")]
-    public void BuildListenUrl_FormatsHostAndPort(string host, int port, string expected)
-    {
-        Assert.Equal(expected, WebApiEndpoints.BuildListenUrl(host, port));
-    }
+    public void BuildListenUrl_FormatsHostAndPort(string host, int port, string expected) => Assert.Equal(expected, WebApiEndpoints.BuildListenUrl(host, port));
 
     [Fact]
     public async Task Healthz_Returns_200_When_Server_Listening()
@@ -100,13 +102,10 @@ public sealed class WebApiEndpointsTests
         Assert.True(dto.GetProperty("listening").GetBoolean());
         Assert.False(string.IsNullOrWhiteSpace(dto.GetProperty("version").GetString()));
         Assert.True(dto.GetProperty("startedAt").GetDateTimeOffset() <= DateTimeOffset.UtcNow);
-        Assert.Equal(8081, dto.GetProperty("metricsPort").GetInt32());
-        Assert.Equal("127.0.0.1", dto.GetProperty("metricsHost").GetString());
         // Config по умолчанию: пул DC из пяти записей (DC1..DC5), маскировка выключена.
         Assert.Equal(5, dto.GetProperty("dcCount").GetInt32());
         Assert.False(dto.GetProperty("maskingConfigured").GetBoolean());
-        // F-7.8: текущая привязка слушателя, состояние и статистика перезапусков видны через /api/info.
-        Assert.Equal("127.0.0.1", dto.GetProperty("listenerHost").GetString());
+        // F-7.8: порт слушателя, состояние и статистика перезапусков видны через /api/info.
         Assert.Equal(1443, dto.GetProperty("listenerPort").GetInt32());
         Assert.Equal("listening", dto.GetProperty("listenerState").GetString());
         Assert.Equal(2, dto.GetProperty("listenerRestarts").GetInt32());
@@ -127,6 +126,26 @@ public sealed class WebApiEndpointsTests
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("# TYPE tgwsproxy_connections_active gauge", body, StringComparison.Ordinal);
         Assert.Contains("tgwsproxy_uptime_seconds ", body, StringComparison.Ordinal);
+        // P2-3: листенер и WEB-мост тоже попадают в экспозицию.
+        Assert.Contains("# TYPE tgwsproxy_listener_up gauge", body, StringComparison.Ordinal);
+        Assert.Contains("# TYPE tgwsproxy_listener_restarts_total counter", body, StringComparison.Ordinal);
+        Assert.Contains("# TYPE tgwsproxy_webproxy_sessions gauge", body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// P2-3: <c>listener_up</c> обязан отражать состояние контроллера, иначе график
+    /// «листенер жив» бесполезен. Проверяются оба состояния.
+    /// </summary>
+    [Fact]
+    public async Task Metrics_ListenerUp_Reflects_Listener_State()
+    {
+        await using var up = await StartAppAsync(listening: true);
+        var upBody = await up.Client.GetStringAsync("/metrics");
+        Assert.Contains("tgwsproxy_listener_up 1", upBody, StringComparison.Ordinal);
+
+        await using var down = await StartAppAsync(listening: false);
+        var downBody = await down.Client.GetStringAsync("/metrics");
+        Assert.Contains("tgwsproxy_listener_up 0", downBody, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -337,7 +356,9 @@ public sealed class WebApiEndpointsTests
     [Fact]
     public async Task ApiTokens_Link_Returns_TelegramLink_Without_Caching()
     {
-        await using var app = await StartAppAsync(listening: true, TestConfig.Create());
+        await using var app = await StartAppAsync(
+            listening: true,
+            TestConfig.Create(c => c.MtProto.PublicHost = "proxy.example.com"));
 
         var response = await app.Client.GetAsync("/api/tokens/default/link");
 
@@ -349,15 +370,15 @@ public sealed class WebApiEndpointsTests
         Assert.Equal("default", dto.GetProperty("name").GetString());
         Assert.Equal(TestConfig.TokenSecret, dto.GetProperty("secret").GetString());
         Assert.Equal(
-            $"https://t.me/proxy?server=127.0.0.1&port=1443&secret=dd{TestConfig.TokenSecret}",
+            $"https://t.me/proxy?server=proxy.example.com&port=1443&secret=dd{TestConfig.TokenSecret}",
             dto.GetProperty("link").GetString());
     }
 
-    // Служебный адрес снаружи недостижим — ссылку не строим, но секрет отдаём.
+    // Без внешнего адреса ссылку не строим, но секрет отдаём (F-8.8).
     [Fact]
-    public async Task ApiTokens_Link_Omits_Link_For_Wildcard_Host()
+    public async Task ApiTokens_Link_Omits_Link_When_PublicHost_Missing()
     {
-        var config = TestConfig.Create(c => c.Host = "0.0.0.0");
+        var config = TestConfig.Create();
 
         await using var app = await StartAppAsync(listening: true, config);
 
@@ -367,15 +388,11 @@ public sealed class WebApiEndpointsTests
         Assert.Equal(TestConfig.TokenSecret, dto.GetProperty("secret").GetString());
     }
 
-    // publicHost перекрывает служебный host: ссылка строится по внешнему адресу.
+    // Ссылка строится по внешнему адресу publicHost.
     [Fact]
-    public async Task ApiTokens_Link_Uses_PublicHost_Over_Wildcard_Host()
+    public async Task ApiTokens_Link_Uses_PublicHost()
     {
-        var config = TestConfig.Create(c =>
-        {
-            c.Host = "0.0.0.0";
-            c.PublicHost = "proxy.example.com";
-        });
+        var config = TestConfig.Create(c => c.MtProto.PublicHost = "proxy.example.com");
 
         await using var app = await StartAppAsync(listening: true, config);
 
@@ -390,7 +407,7 @@ public sealed class WebApiEndpointsTests
     [Fact]
     public async Task ApiTokens_Link_Honours_Port_From_PublicHost()
     {
-        var config = TestConfig.Create(c => c.PublicHost = "proxy.example.com:2443");
+        var config = TestConfig.Create(c => c.MtProto.PublicHost = "proxy.example.com:2443");
 
         await using var app = await StartAppAsync(listening: true, config);
 
@@ -573,6 +590,8 @@ public sealed class WebApiEndpointsTests
         var cfg = config ?? new Config();
         // Хост применяет умолчания (список DC) до запуска — тест повторяет это поведение.
         ConfigDefaults.Apply(cfg);
+        // Fail-closed аутентификация (webApiToken): /api/* доступны только с токеном.
+        cfg.WebApiToken = TestApiToken;
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -584,12 +603,19 @@ public sealed class WebApiEndpointsTests
         // вводят IActiveSessionRegistry, а незарегистрированный интерфейс minimal API
         // принял бы за тело запроса и уронил бы построение всей таблицы маршрутов.
         builder.Services.AddSingleton<IActiveSessionRegistry, ActiveSessionRegistry>();
+        // Ссылки WEB proxy для /api/tokens/{id}/link (F-8.8): в тестах используется
+        // настоящий адаптер — маркер секрета и capability проверяются отдельно
+        // в WebProxyLinkBuilderTests.
+        builder.Services.AddSingleton<IWebProxyLinks, WebProxyLinks>();
         // Проверка достижимости DC — сетевой ввод-вывод: в тестах подменяется заглушкой,
         // иначе незарегистрированный интерфейс minimal API принял бы за тело запроса.
         builder.Services.AddSingleton<IDcReachabilityChecker>(new StubDcChecker());
         builder.Services.AddSingleton<IProxyServer>(new StubProxyServer(listening));
         builder.Services.AddSingleton<IProxyStats>(new ProxyStats());
         builder.Services.AddSingleton<MetricsHistory>();
+        // Тот же буфер виден обработчику /api/metrics/timeseries через прикладной порт (F-3.3).
+        builder.Services.AddSingleton<ITimeseriesReader>(sp =>
+            sp.GetRequiredService<MetricsHistory>());
         // timeseries* — горячие ключи (F-2.11): сервис обновления получает буфер через абстракцию.
         builder.Services.AddSingleton<ITimeseriesBufferConfigurator>(sp =>
             sp.GetRequiredService<MetricsHistory>());
@@ -602,13 +628,16 @@ public sealed class WebApiEndpointsTests
         builder.Services.AddProxyObservability(cfg);
 
         var app = builder.Build();
-        WebApiEndpoints.Map(app);
+        WebApiEndpoints.MapWebApiEndpoints(app);
         await app.StartAsync();
 
         var addresses = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()?.Addresses;
         var address = Assert.Single(addresses ?? []);
-        return new TestApp(app, new HttpClient { BaseAddress = new Uri(address) });
+        var client = new HttpClient { BaseAddress = new Uri(address) };
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestApiToken);
+        return new TestApp(app, client);
     }
 
     private sealed record TestApp(WebApplication App, HttpClient Client) : IAsyncDisposable
@@ -626,7 +655,7 @@ public sealed class WebApiEndpointsTests
     /// </summary>
     private sealed class StubDcChecker : IDcReachabilityChecker
     {
-        public Task<DcCheckReport> CheckAsync(CancellationToken ct = default)
+        public Task<DcCheckReport> CheckAsync(CancellationToken ct)
         {
             var dcs = new[] { 1, 2, 3, 4, 5, 203 };
             var ok = new DcResult(1, true, 42, null, "ok: 149.154.175.50", null);
@@ -634,10 +663,10 @@ public sealed class WebApiEndpointsTests
             var fail = new DcResult(2, false, null, "timeout", "проверено 1 адрес(ов)", null);
             var routes = new DcRouteCheck[]
             {
-                new("directWs", "Прямой WebSocket", new[] { ok, fail, ok, ok, ok, ok }, null),
-                new("directTcp", "Прямой TCP", new[] { fail, okTcp, ok, ok, ok, ok }, null),
-                new("cfProxy", "Cloudflare-фронтинг", new[] { ok, ok, ok, ok, ok, ok }, "использован встроенный пул (сэмпл из 3)"),
-                new("cfWorker", "Cloudflare Worker", new[] { ok, ok, ok, ok, ok, ok }, null),
+                new("directWs", "Прямой WebSocket", [ok, fail, ok, ok, ok, ok], null),
+                new("directTcp", "Прямой TCP", [fail, okTcp, ok, ok, ok, ok], null),
+                new("cfProxy", "Cloudflare-фронтинг", [ok, ok, ok, ok, ok, ok], "использован встроенный пул (сэмпл из 3)"),
+                new("cfWorker", "Cloudflare Worker", [ok, ok, ok, ok, ok, ok], null),
             };
             return Task.FromResult(new DcCheckReport(DateTimeOffset.UtcNow, dcs, routes));
         }
@@ -654,8 +683,8 @@ public sealed class WebApiEndpointsTests
         public Task RebindAsync(
             IPEndPoint endpoint,
             Func<CancellationToken, Task>? betweenStopAndBind,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("RebindAsync не используется в тестах Web API.");
+            CancellationToken cancellationToken)
+            => throw new NotSupportedException("RebindAsync не используется в тестах Web API.");
     }
 
     /// <summary>
@@ -675,7 +704,7 @@ public sealed class WebApiEndpointsTests
         public DateTimeOffset? LastRestartAt { get; } =
             new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
 
-        public Task<ListenerRestartResult> RestartAsync(Config candidate, CancellationToken cancellationToken) =>
-            throw new NotSupportedException("RestartAsync не используется в тестах Web API.");
+        public Task<ListenerRestartResult> RestartAsync(Config candidate, CancellationToken cancellationToken)
+            => throw new NotSupportedException("RestartAsync не используется в тестах Web API.");
     }
 }

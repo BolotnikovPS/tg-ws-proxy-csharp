@@ -4,6 +4,8 @@ using TgWsProxy.Application;
 using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.CfDomainRefresher;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
@@ -17,15 +19,10 @@ internal sealed class CfDomainRefresher(
     ICfDomainBalancer balancer,
     ILogger<CfDomainRefresher> logger) : ICfDomainRefresher
 {
-    /// <summary>URL со списком закодированных доменов (CFPROXY_DOMAINS_URL).</summary>
-    private const string DomainsUrl =
-        "https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt";
 
     /// <summary>Период обновления списка доменов (секунды).</summary>
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(1);
 
-    /// <summary>Минимальное число валидных доменов, чтобы принять новый список.</summary>
-    private const int MinValidDomains = 3;
 
     private CancellationTokenSource? lifetime;
 
@@ -35,14 +32,14 @@ internal sealed class CfDomainRefresher(
     /// <param name="cancellationToken">Токен остановки прокси.</param>
     public void Start(CancellationToken cancellationToken)
     {
-        var initial = config.CfProxyDomains.Count > 0 ? config.CfProxyDomains : CfDomains.DefaultDomains;
+        var initial = config.CfProxy.Domains.Count > 0 ? config.CfProxy.Domains : CfDomains.DefaultDomains;
         balancer.UpdateDomains(initial);
         logger.LogInformation(
             "CF proxy domain pool initialized ({Count} domains, source={Source})",
             initial.Count,
-            config.CfProxyDomains.Count > 0 ? "user" : "builtin");
+            config.CfProxy.Domains.Count > 0 ? "user" : "builtin");
 
-        if (config.CfProxyDomains.Count > 0)
+        if (config.CfProxy.Domains.Count > 0)
         {
             // Пользователь задал домены вручную — автообновление не нужно.
             return;
@@ -59,7 +56,7 @@ internal sealed class CfDomainRefresher(
     /// <summary>
     /// Останавливает фоновое обновление списка доменов.
     /// </summary>
-    public void Stop()
+    public void StopRefresh()
     {
         lifetime?.Cancel();
         lifetime?.Dispose();

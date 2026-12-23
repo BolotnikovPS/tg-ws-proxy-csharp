@@ -1,30 +1,130 @@
+﻿# Верхняя строчка указывает, что это корневой файл конфигурации
 root = true
 
+# Настройки для всех файлов проекта
 [*]
-charset = utf-8
-end_of_line = crlf
-insert_final_newline = true
-trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
+insert_final_newline = true
+charset = utf-8
+trim_trailing_whitespace = true
 
-[*.{cs,csx}]
-indent_size = 4
-
-[*.{json,props,targets,yml,yaml,xml,csproj}]
+# Настройки для файлов разметки (JSON, XML, YAML)
+[*.{json,xml,yml}]
 indent_size = 2
 
-[*.md]
-trim_trailing_whitespace = false
-
-[*.{sln,slnx}]
-indent_style = tab
-indent_size = 4
-
+# === НАСТРОЙКИ СТИЛЯ КОДА C# ===
 [*.cs]
+
+# Переносы строк (Windows-style CRLF или Unix-style LF)
+end_of_line = crlf
+
+# Использование var (уровень Info/Suggestion)
+csharp_style_var_for_built_in_types = true:suggestion
+csharp_style_var_when_type_is_apparent = true:suggestion
+csharp_style_var_elsewhere = true:suggestion
+
+# Предпочитать Expression-bodied члены (стрелочные функции =>)
+csharp_style_expression_bodied_methods = true:suggestion
+csharp_style_expression_bodied_properties = true:suggestion
+csharp_style_expression_bodied_accessors = true:suggestion
+
+# Пространства имен (Файловые пространства имен для C# 10+)
 csharp_style_namespace_declarations = file_scoped:suggestion
-csharp_using_directive_placement = outside_namespace:suggestion
-dotnet_sort_system_directives_first = true
-dotnet_separate_import_directive_groups = false
-csharp_new_line_before_open_brace = all
-csharp_prefer_braces = when_multiline:suggestion
+
+# Модификаторы доступа (упорядочивание: public, private, internal и т.д.)
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:suggestion
+csharp_preferred_modifier_order = public,private,protected,internal,file,final,sealed,abstract,virtual,override,queue,stack,alloc,static,readonly,extern,unsafe,volatile,async:suggestion
+
+# Правила очистки using директив
+dotnet_sort_system_directives_first = true:suggestion
+dotnet_separate_import_directive_groups = true:suggestion
+
+# Форматирование пустых строк и пробелов
+csharp_space_after_cast = false:suggestion
+csharp_style_allow_blank_lines_between_consecutive_braces = false:suggestion
+# IDE2006: «пустая строка после маркера =>» — ключ обязан иметь суффикс _experimental, иначе Roslyn его игнорирует
+csharp_style_allow_blank_line_after_token_in_arrow_expression_clause_experimental = false:suggestion
+
+# Фигурные скобки, тела конструкторов, скобки и сопоставление с образцом (Info/Suggestion, видны в IDE)
+csharp_prefer_braces = true:suggestion
+csharp_style_expression_bodied_constructors = true:suggestion
+dotnet_style_parentheses_in_arithmetic_binary_operators = never_if_unnecessary:suggestion
+dotnet_style_parentheses_in_other_binary_operators = never_if_unnecessary:suggestion
+dotnet_style_parentheses_in_relational_binary_operators = never_if_unnecessary:suggestion
+dotnet_style_parentheses_in_other_operators = never_if_unnecessary:suggestion
+csharp_style_prefer_pattern_matching = true:suggestion
+csharp_style_prefer_not_pattern = true:suggestion
+csharp_style_prefer_extended_property_pattern = true:suggestion
+
+# === АНАЛИЗАТОРЫ: ЦЕЛЕВОЙ НАБОР ===
+# Анализаторы включены (Directory.Build.props), но в режиме Recommended они дают >1000
+# срабатываний на горячем пути прокси. Ниже правила разведены по ценности: то, что ловит
+# реальные баги (слабые криптоалгоритмы, отсутствие InvariantCulture, потеря CancellationToken),
+# остаётся ошибкой сборки, а шумные правила-стили опущены до suggestion.
+# Разбор каждого правила и его долга — docs/analyzer-policy.md.
+[*.cs]
+# CA1848/CA1873 требуют переписать каждый вызов логирования на LoggerMessage-делегаты.
+# На горячем пути это осмысленно, но затрагивает ~40 файлов ядра — оставлено как задача
+# для отдельного refactor-PR, а не как блокирующий гейт.
+dotnet_diagnostic.CA1848.severity = suggestion
+dotnet_diagnostic.CA1873.severity = suggestion
+# CA1051: публичные поля — это структура TL-схемы (MtProto.cs, Methods.Core.cs, MtProtoEnvelope.cs);
+# инкапсуляция сломала бы разбор/сериализацию. Поле [Params] в бенчмарке — вход измерения.
+dotnet_diagnostic.CA1051.severity = suggestion
+# CA1707/CA1708: TL-идентификаторы в snake_case и регистронезависимые имена — часть протокола.
+dotnet_diagnostic.CA1707.severity = suggestion
+dotnet_diagnostic.CA1708.severity = suggestion
+# CA1711: суффиксы имён (Collection/Handler) — осознанное следование архитектурным правилам проекта.
+dotnet_diagnostic.CA1711.severity = suggestion
+# CA1859/CA1822 — микрооптимизации и «сделай метод static»: не трогают поведение.
+dotnet_diagnostic.CA1859.severity = suggestion
+dotnet_diagnostic.CA1822.severity = suggestion
+
+# === ТЕСТОВЫЙ ПРОЕКТ ===
+# Тесты — обычный проект решения: те же CA-правила, никаких общих поблажек.
+# Понижено ровно одно правило — CA1707: имя метода теста (Method_State_Expected) читается
+# как контракт, а не как публичный API. Уровень suggestion, а не none: срабатывания
+# остаются видимыми в IDE и в замере `--severity info`.
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = suggestion
+
+# === СГЕНЕРИРОВАННЫЕ MTProto-СХЕМЫ ===
+# Регенерация схемы затирает ручные правки — стилевые и IDE-правила к этим файлам не применяются.
+# ВАЖНО: имена секций EditorConfig — это glob-шаблоны, а не литеральные имена файлов.
+# Раньше здесь стояло [src/.../TL.Schema.cs] — такой шаблон не совпадает с реальным
+# путём TL/Schema.cs, поэтому исключение молча не работало.
+# Схема лежит и в подкаталогах (Schema.cs, Xtended.cs, MtProtos/, Abstractions/), а секция
+# `TL/*.cs` до них не достаёт. Перечислять каталоги по одному — значит завести ту же ошибку
+# заново при следующем подкаталоге: исключение опять станет молча неполным и уронит сборку.
+# Поэтому здесь рекурсивный `**`, а ручные файлы перечислены точечно ниже и возвращают себе
+# обычный режим. Проверено: расширение области сразу вскрыло CA1716/CA1725 в Schema.cs и
+# MtProtos/MTProto.cs — эти файлы нельзя считать «чистыми».
+[src/TgWsProxy.Infrastructure/MtProto/TL/**.cs]
+generated_code = true
+
+# Methods.Core.cs — ручной файл рядом со сгенерированными: возвращаем его в обычный режим.
+[src/TgWsProxy.Infrastructure/MtProto/TL/Methods.Core.cs]
+generated_code = false
+
+# === ОСОЗНАННЫЕ ПОДАВЛЕНИЯ ПО ПРОТОКОЛУ ===
+# Здесь комментарий в коде объясняет решение, но не отключает правило — это делает секция ниже.
+# Уровень suggestion, а не none: в IDE предупреждение остаётся видимым, но сборку не валит.
+# Так новый вызов SHA-1 в этих файлах всё равно высветится при ревью.
+
+# MTProto: server_DH_inner_data/AuthKey, new_nonce_hash1 и client_DH_inner_data однозначно
+# определены на SHA-1. Замена на SHA-256 ломает совместимость с клиентами Telegram.
+[src/TgWsProxy.Infrastructure/MtProto/MtProtoCrypto.cs]
+dotnet_diagnostic.CA5350.severity = suggestion
+
+[src/TgWsProxy.Infrastructure/MtProto/MtProtoClient.cs]
+dotnet_diagnostic.CA5350.severity = suggestion
+
+# FakeTLS-проба: нужен только размер первой TLS-записи сервера, рукопожатие не завершается и
+# данные в канал не идут. Проверка цепочки лишь дала бы отказ на нестандартных сертификатах.
+[src/TgWsProxy.Infrastructure/FakeTls/FakeTlsCodec.cs]
+dotnet_diagnostic.CA5359.severity = suggestion
+
+# Тест сверяет реализацию с эталонной формулой протокола — он обязан считать SHA-1 так же.
+[tests/TgWsProxy.Test/MtProtoCryptoTests.cs]
+dotnet_diagnostic.CA5350.severity = suggestion

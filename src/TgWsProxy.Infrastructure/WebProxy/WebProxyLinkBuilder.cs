@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using TgWsProxy.Domain;
+using static TgWsProxy.Domain.AppConstants.WebProxy;
 
 namespace TgWsProxy.Infrastructure.WebProxy;
 
@@ -18,20 +19,10 @@ namespace TgWsProxy.Infrastructure.WebProxy;
 /// </summary>
 public static class WebProxyLinkBuilder
 {
-    /// <summary>Схема ссылки-приглашения, которую понимает Telegram (SPEC §6).</summary>
-    public const string ShareLinkPrefix = "https://t.me/webproxy";
-
-    /// <summary>Эквивалентная схема deep-link для клиента (не зарегистрирована в t.me).</summary>
-    public const string DeepLinkPrefix = "tg://webproxy";
-
-    /// <summary>Максимальная длина имени хоста (как в <c>NormalizeWebProxyHost</c> клиента).</summary>
-    public const int MaxHostLength = 253;
-
     /// <summary>
-    /// Внешний домен для ссылок Telegram: <see cref="Config.WebProxyPublicHost"/>, если задан,
-    /// иначе <see cref="Config.WebProxyHost"/>, приведённый к канонической форме
-    /// (<see cref="NormalizeHost"/>). Служебные адреса (<c>0.0.0.0</c>, <c>::</c>, …) и
-    /// IP-литералы снаружи недостижимы для WEB proxy — возвращается <see langword="null"/>.
+    /// Внешний домен для ссылок Telegram: <see cref="WebProxyConfig.PublicHost"/>.
+    /// Служебные адреса (<c>0.0.0.0</c>, <c>::</c>, …) и IP-литералы снаружи недостижимы
+    /// для WEB proxy — возвращается <see langword="null"/>. Адрес привязки всегда все интерфейсы.
     /// </summary>
     public static string? ResolveHost(Config cfg)
         => NormalizeHost(ResolveConfiguredHost(cfg));
@@ -47,9 +38,8 @@ public static class WebProxyLinkBuilder
 
     private static string? ResolveConfiguredHost(Config cfg)
     {
-        var publicHost = cfg.WebProxyPublicHost?.Trim() ?? "";
-        var source = publicHost.Length > 0 ? publicHost : cfg.WebProxyHost;
-        return PublicEndpoint.TryParse(source, cfg.WebProxyPort, out var endpoint)
+        var publicHost = cfg.WebProxy.PublicHost?.Trim() ?? "";
+        return PublicEndpoint.TryParse(publicHost, cfg.WebProxy.Port, out var endpoint)
             ? endpoint.Host
             : null;
     }
@@ -134,7 +124,7 @@ public static class WebProxyLinkBuilder
 
         var secret = Convert.FromHexString(secretHex);
         Span<byte> marked = stackalloc byte[secret.Length + 1];
-        marked[0] = RelayFrameCodec.WebProxyLinkSecretMarker;
+        marked[0] = AppConstants.WebProxy.WebProxyLinkSecretMarker;
         secret.CopyTo(marked[1..]);
         return BridgeCapabilityVerifier.Base64Url.Encode(marked);
     }
@@ -169,7 +159,7 @@ public static class WebProxyLinkBuilder
             return null;
         }
 
-        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxyBasePath);
+        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxy.BasePath);
         var capability = BridgeCapabilityVerifier.ComputeCapability(
             Convert.FromHexString(token.Secret), host, basePath);
         var prefix = basePath.Length == 0 ? "" : "/" + basePath;
@@ -183,7 +173,7 @@ public static class WebProxyLinkBuilder
             return null;
         }
 
-        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxyBasePath);
+        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxy.BasePath);
         var server = basePath.Length == 0 ? host : $"{host}/{basePath}";
         var secret = BuildMarkerSecret(token.Secret, basePath);
         return $"{prefix}?server={Uri.EscapeDataString(server)}&secret={secret}";

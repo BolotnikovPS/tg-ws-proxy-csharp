@@ -1,100 +1,48 @@
+using static TgWsProxy.Domain.AppConstants.Config;
 namespace TgWsProxy.Application.StartConfig;
 
 /// <summary>
-/// Аргументы командной строки в режиме «только веб» (F-1.9, F-1.10).
+/// Аргументы командной строки в режиме «только веб».
 ///
-/// Конфигурация задаётся исключительно файлом <c>config.json</c> и страницей настроек,
-/// поэтому от CLI остались только bootstrap-опции: путь к файлу, справка и версия.
-///
-/// Любой другой аргумент — ошибка, а не молчаливое игнорирование: опечатка вида
-/// <c>--prot 1443</c> иначе привела бы к старту на умолчаниях и к путанице «почему не
-/// применилось». Для известных прежних флагов сообщение содержит JSON-ключ-замену.
+/// Конфигурация задаётся исключительно файлом <c>config.json</c> и страницей настроек;
+/// путь к файлу — только переменной окружения <c>TGWS_CONFIG</c> (иначе <c>config.json</c>
+/// в текущем каталоге). Аргументы конфигурацию не задают, поэтому любой аргумент — ошибка,
+/// а не молчаливое игнорирование: опечатка вида <c>--prot 1443</c> иначе привела бы к старту
+/// на умолчаниях и к путанице «почему не применилось». Для известных прежних флагов
+/// сообщение содержит JSON-ключ-замену.
 /// </summary>
 public sealed record BootstrapOptions
 {
-    /// <summary>Флаг пути к файлу конфигурации. Поддерживаются формы <c>--config PATH</c> и <c>--config=PATH</c>.</summary>
-    public const string ConfigFlag = "--config";
-
-    /// <summary>Путь к файлу конфигурации; <c>null</c> — искать по умолчанию (F-2.3).</summary>
-    public string? ConfigPath { get; init; }
-
-    /// <summary>Запрошена справка (<c>-h</c>/<c>--help</c>).</summary>
-    public bool ShowHelp { get; init; }
-
-    /// <summary>Запрошена версия (<c>--version</c>).</summary>
-    public bool ShowVersion { get; init; }
+    /// <summary>Экземпляр для безаргументного запуска.</summary>
+    public static readonly BootstrapOptions Empty = new();
 
     /// <summary>
-    /// Разбирает аргументы командной строки.
-    ///
-    /// Повторный <c>--config</c> разрешён: выигрывает последнее вхождение, как и раньше.
+    /// Проверяет аргументы командной строки и отклоняет любые: конфигурация задаётся файлом,
+    /// а путь к нему — переменной окружения <c>TGWS_CONFIG</c>.
     /// </summary>
     /// <param name="args">Аргументы процесса.</param>
-    /// <returns>Разобранные bootstrap-опции.</returns>
-    /// <exception cref="ArgumentException">
-    /// Аргумент не относится к bootstrap-опциям либо у <c>--config</c> нет значения.
-    /// </exception>
+    /// <returns><see cref="Empty"/> при пустых аргументах.</returns>
+    /// <exception cref="ArgumentException">Передан любой аргумент, включая прежний <c>--config</c>.</exception>
     public static BootstrapOptions Parse(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
 
-        string? configPath = null;
-        var showHelp = false;
-        var showVersion = false;
-
-        for (var i = 0; i < args.Length; i++)
+        if (args.Length == 0)
         {
-            var arg = args[i];
-
-            if (arg.StartsWith(ConfigFlag + "=", StringComparison.Ordinal))
-            {
-                configPath = RequirePath(arg[(ConfigFlag.Length + 1)..], $"{ConfigFlag}={arg[(ConfigFlag.Length + 1)..]}");
-                continue;
-            }
-
-            switch (arg)
-            {
-                case ConfigFlag:
-                    if (i + 1 >= args.Length)
-                    {
-                        throw new ArgumentException($"{ConfigFlag} requires a path to config.json");
-                    }
-
-                    configPath = RequirePath(args[++i], ConfigFlag);
-                    break;
-
-                case "-h":
-                case "--help":
-                    showHelp = true;
-                    break;
-
-                case "--version":
-                    showVersion = true;
-                    break;
-
-                default:
-                    throw new ArgumentException(BuildUnknownArgumentMessage(arg));
-            }
+            return Empty;
         }
 
-        return new BootstrapOptions
-        {
-            ConfigPath = configPath,
-            ShowHelp = showHelp,
-            ShowVersion = showVersion,
-        };
-    }
+        var arg = args[0];
 
-    /// <summary>Проверяет, что значение пути не пустое.</summary>
-    private static string RequirePath(string raw, string source)
-    {
-        var path = raw.Trim();
-        if (path.Length == 0)
+        // --config удалён: путь к файлу задаёт только переменная окружения TGWS_CONFIG.
+        if (arg == ConfigFlag || arg.StartsWith(ConfigFlag + "=", StringComparison.Ordinal))
         {
-            throw new ArgumentException($"{source} requires a non-empty path to config.json");
+            throw new ArgumentException(
+                $"The {ConfigFlag} argument was removed. Set the TGWS_CONFIG environment variable " +
+                "to point at your config.json, or run without it to use ./config.json in the working directory.");
         }
 
-        return path;
+        throw new ArgumentException(BuildUnknownArgumentMessage(arg));
     }
 
     /// <summary>
@@ -114,12 +62,11 @@ public sealed record BootstrapOptions
         if (LegacyFlags.TryGetValue(name, out var jsonKey))
         {
             return $"Unknown argument: {name}. Command-line configuration was removed: " +
-                   $"the proxy is configured by config.json only, use the \"{jsonKey}\" key there " +
-                   "(see --help).";
+                   $"the proxy is configured by config.json only, use the \"{jsonKey}\" key there.";
         }
 
         return $"Unknown argument: {arg}. The proxy is configured by config.json only; " +
-               "run with --help to see the remaining bootstrap arguments.";
+               $"command-line arguments are not supported.";
     }
 
     /// <summary>
@@ -128,70 +75,40 @@ public sealed record BootstrapOptions
     /// </summary>
     private static readonly Dictionary<string, string> LegacyFlags = new(StringComparer.Ordinal)
     {
-        ["--port"] = "port",
-        ["--host"] = "host",
+        ["--port"] = "mtproto.port",
         ["--secret"] = "tokens",
-        ["--dc-ip"] = "dcIp",
-        ["--cfproxy-domain"] = "cfProxyDomains",
-        ["--cfproxy-worker-domain"] = "cfProxyWorkerDomains",
-        ["--no-cfproxy"] = "cfProxyEnabled",
-        ["--no-h2"] = "cfProxyH2Media",
-        ["--cfproxy-h2-media"] = "cfProxyH2Media",
+        ["--dc-ip"] = "mtproto.dcIp",
+        ["--cfproxy-domain"] = "cfProxy.domains",
+        ["--cfproxy-worker-domain"] = "cfProxy.workerDomains",
+        ["--no-cfproxy"] = "cfProxy.enabled",
+        ["--no-h2"] = "cfProxy.h2Media",
+        ["--cfproxy-h2-media"] = "cfProxy.h2Media",
         ["--no-secure"] = "disableSecure",
         ["--fake-tls-domain"] = "fakeTlsDomain",
         ["--force-test-dc"] = "forceTestDc",
         ["--proxy-protocol"] = "proxyProtocol",
         ["-v"] = "verbose",
         ["--verbose"] = "verbose",
-        ["--log-file"] = "logPath",
-        ["--log-path"] = "logPath",
-        ["--log-max-mb"] = "logMaxMegabytes",
-        ["--log-backups"] = "logRetainedFileCount",
-        ["--buf-kb"] = "socketBufferKb",
-        ["--pool-size"] = "wsPoolSize",
-        ["--ws-timeout"] = "wsConnectTimeoutSeconds",
-        ["--ws-max-frame-bytes"] = "wsMaxFrameBytes",
-        ["--allow-invalid-certs"] = "allowInvalidCertificates",
+        ["--log-file"] = "logs.path",
+        ["--log-path"] = "logs.path",
+        ["--log-max-mb"] = "logs.maxMegabytes",
+        ["--log-backups"] = "logs.retainedFileCount",
+        ["--buf-kb"] = "mtproto.socketBufferKb",
+        ["--pool-size"] = "mtproto.wsPoolSize",
+        ["--ws-timeout"] = "mtproto.wsConnectTimeoutSeconds",
+        ["--ws-max-frame-bytes"] = "mtproto.wsMaxFrameBytes",
+        ["--allow-invalid-certs"] = "mtproto.allowInvalidCertificates",
         ["--allow-ip"] = "allowIp",
         ["--deny-ip"] = "denyIp",
         ["--max-connections"] = "maxConnections",
         ["--rate-limit"] = "rateLimitPerIp",
         ["--rate-limit-window"] = "rateLimitWindowSeconds",
-        ["--metrics-port"] = "metricsPort",
-        ["--metrics-host"] = "metricsHost",
         ["--web-api-token"] = "webApiToken",
-        ["--enable-per-ip-stats"] = "enablePerIpStats",
-        ["--no-per-ip-stats"] = "enablePerIpStats",
-        ["--per-ip-stats-ttl"] = "perIpStatsTtlSeconds",
-        ["--per-ip-stats-max-peers"] = "perIpStatsMaxPeers",
+        ["--enable-per-ip-stats"] = "stats.enabled",
+        ["--no-per-ip-stats"] = "stats.enabled",
+        ["--per-ip-stats-ttl"] = "stats.ttlSeconds",
+        ["--per-ip-stats-max-peers"] = "stats.maxPeers",
         ["--timeseries-window"] = "timeseriesWindowSeconds",
         ["--timeseries-step"] = "timeseriesStepSeconds",
     };
-
-    /// <summary>Справка по оставшимся bootstrap-опциям (F-1.7).</summary>
-    public const string HelpText =
-        """
-        usage: TgWsProxy [--config PATH] [-h|--help] [--version]
-
-        Telegram MTProto WebSocket Bridge Proxy — web-only edition.
-
-        The proxy always runs as a web application: it serves metrics, health
-        checks and the settings page over HTTP. Every proxy setting (listener,
-        tokens, limits, statistics) lives in config.json and is edited on the
-        settings page — the command line only points to the file.
-
-        options:
-          --config PATH   путь к файлу конфигурации (также --config=PATH).
-                          По умолчанию: переменная окружения TGWS_CONFIG,
-                          затем ./config.json в рабочей директории
-                          (в контейнере — /app/config/config.json)
-          -h, --help      показать эту справку и выйти
-          --version       показать версию и выйти
-
-        Настройки и мониторинг доступны на странице:
-          http://<metricsHost>:<metricsPort>/
-
-        Отсутствующий файл конфигурации — не ошибка: применяются умолчания,
-        а файл создаётся при первом сохранении из панели.
-        """;
 }

@@ -1,6 +1,10 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Prometheus;
+using TgWsProxy.Application.Abstractions;
+using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
+using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.WebProxy;
 
 namespace TgWsProxy.Web;
 
@@ -13,7 +17,7 @@ namespace TgWsProxy.Web;
 /// сервисов: эндпоинты <c>/metrics</c> и <c>/healthz/ready</c> без этих регистраций
 /// падают при построении маршрутов, а не при запросе.
 /// </remarks>
-public static class ObservabilityExtensions
+internal static class ObservabilityExtensions
 {
     /// <summary>
     /// Добавляет реестр метрик, health checks и публикаторы их статусов.
@@ -28,7 +32,20 @@ public static class ObservabilityExtensions
 
         // F-3.1: единственный реестр метрик приложения. /metrics и публикаторы
         // health check пишут в него, поэтому второго источника истины нет.
-        services.AddSingleton<ProxyMetrics>();
+        //
+        // Регистрация через фабрику: серии листенера и WEB-моста (P2-3) требуют
+        // IListenerController и WebProxySessionManager, но не всякий хост их
+        // поднимает (тестовый хост собирает только эндпоинты). GetService вместо
+        // GetRequiredService сохраняет работоспособность такого хоста: метрики
+        // листенера/моста в нём остаются нулевыми.
+        services.AddSingleton(sp => new ProxyMetrics(
+            sp.GetRequiredService<IProxyStats>(),
+            sp.GetRequiredService<IPeerStatsRegistry>(),
+            sp.GetRequiredService<PeerStatsSnapshotCache>(),
+            sp.GetRequiredService<Config>(),
+            sp.GetService<IListenerController>(),
+            sp.GetService<WebProxySessionManager>()));
+        services.AddSingleton<BotApiRateLimiter>();
 
         // F-3.4/F-3.10: liveness — self, readiness — слушатель, конфигурация и
         // реестр статистики. Статусы публикует prometheus-net.AspNetCore.HealthChecks

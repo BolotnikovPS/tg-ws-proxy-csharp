@@ -1,6 +1,6 @@
 namespace TgWsProxy.Infrastructure.IO;
 
-public static class IoUtil
+internal static class IoUtil
 {
     public static async Task<byte[]> ReadExact(this Stream stream, int len, CancellationToken ct)
     {
@@ -20,7 +20,7 @@ public static class IoUtil
         var len = buffer.Length;
         while (pos < len)
         {
-            var n = await stream.ReadAsync(buffer.Slice(pos, len - pos), ct);
+            var n = await stream.ReadAsync(buffer[pos..len], ct);
             if (n == 0)
             {
                 throw new EndOfStreamException();

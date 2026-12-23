@@ -14,9 +14,9 @@ namespace TgWsProxy.Application.Logic;
 /// <c>InvalidOperationException</c> прямо в горячем пути рукопожатия. Неконсистентный снимок
 /// живёт до ближайшего <see cref="Reload"/>, который вызывается сразу после применения.
 /// </summary>
-public sealed class ProxyTokenRegistry(Config config) : IProxyTokenRegistry
+internal sealed class ProxyTokenRegistry(Config config) : IProxyTokenRegistry
 {
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     /// <summary>Разобранные токены; <c>volatile</c> — читаются без блокировки.</summary>
     private volatile ProxyTokenEntry[] _all = [];
@@ -181,14 +181,10 @@ public sealed class ProxyTokenRegistry(Config config) : IProxyTokenRegistry
     /// времени создания. Свежий токен первым означает, что активное устройство находит свой
     /// секрет с первой попытки, а не после перебора всех остальных.
     /// </summary>
-    private static ProxyTokenEntry[] BuildOrder(ProxyTokenEntry[] entries)
-    {
-        return entries
+    private static ProxyTokenEntry[] BuildOrder(ProxyTokenEntry[] entries) => [.. entries
             .Where(static entry => entry.Enabled)
             .OrderByDescending(static entry => entry.LastUsedAt ?? DateTimeOffset.MinValue)
-            .ThenBy(static entry => entry.CreatedAt)
-            .ToArray();
-    }
+            .ThenBy(static entry => entry.CreatedAt)];
 
     /// <summary>
     /// Разбирает hex-секрет. Конфигурация проверена <c>ConfigValidator</c>, поэтому пустой

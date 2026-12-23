@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using TgWsProxy.Application;
 using TgWsProxy.Application.Abstractions;
@@ -40,6 +41,8 @@ public class ProxyHostedServiceTests
         Assert.Contains("bridge.ResetTcpBackoff", calls);
         Assert.Contains("wsPool.Reset", calls);
         Assert.Contains("cfWorkerPool.Reset", calls);
+        // Cooldown CF-доменов и статистика TLS/plain не должны переживать рестарт листенера.
+        Assert.Contains("cfStrategy.Reset", calls);
         Assert.Contains("cfDomainRefresher.Start", calls);
         Assert.Contains("session.Warmup", calls);
         Assert.Contains("cfWorkerPool.Warmup", calls);
@@ -79,7 +82,7 @@ public class ProxyHostedServiceTests
 
         // F-1.3: cfDomainRefresher.Stop → wsPool.Reset → cfWorkerPool.Reset → cfH2Pool.CloseAsync.
         Assert.Equal(
-            new[] { "cfDomainRefresher.Stop", "wsPool.Reset", "cfWorkerPool.Reset", "cfH2Pool.Close" },
+            ["cfDomainRefresher.Stop", "wsPool.Reset", "cfWorkerPool.Reset", "cfH2Pool.Close"],
             log.Snapshot());
 
         Assert.True(service.Completion.IsCompleted);
@@ -109,14 +112,39 @@ public class ProxyHostedServiceTests
         {
             RunBehavior = _ => Task.FromException(new InvalidOperationException("boom")),
         };
-        var (service, _) = CreateService(server, log);
+        var fatal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (service, _) = CreateService(server, log, fatalStop: () => fatal.TrySetResult(true));
         await using var _service = service;
 
         await service.StartAsync(CancellationToken.None);
         await service.Completion;
 
-        // Авария цикла приёма помечается, чтобы точка входа вернула код 1.
+        // Авария цикла приёма завершает процесс с кодом 1 (P1-1): «зелёный» процесс
+        // с мёртвым прокси вводил бы в заблуждение healthcheck и супервизор.
         Assert.True(service.Faulted);
+        Assert.True(fatal.Task.IsCompleted);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task FaultedOnBindFailure_StopsProcess()
+    {
+        var log = new CallLog();
+        // Первичная привязка занятого порта теперь пробрасывается из Run (P1-1).
+        var server = new StubProxyServer
+        {
+            RunBehavior = _ => Task.FromException(new SocketException((int)SocketError.AddressAlreadyInUse)),
+        };
+        var fatal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (service, _) = CreateService(server, log, fatalStop: () => fatal.TrySetResult(true));
+        await using var _service = service;
+
+        await service.StartAsync(CancellationToken.None);
+        await service.Completion;
+
+        Assert.True(service.Faulted);
+        Assert.True(fatal.Task.IsCompleted);
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -141,7 +169,8 @@ public class ProxyHostedServiceTests
         IProxyServer server,
         CallLog log,
         IActiveSessionRegistry? sessions = null,
-        Config? config = null)
+        Config? config = null,
+        Action? fatalStop = null)
     {
         var history = new MetricsHistory();
         var liveConfig = config ?? new Config();
@@ -151,21 +180,26 @@ public class ProxyHostedServiceTests
             new ProxyStats(),
             new StubWsPool(log),
             new StubCfWorkerPool(log),
+            new StubCfConnectionStrategy(log),
             new StubCfDomainRefresher(log),
             new StubCfH2Pool(log),
             new StubBridgeService(log),
             sessions ?? new ActiveSessionRegistry(NullLogger<ActiveSessionRegistry>.Instance),
             history,
             liveConfig,
-            ConfigDefaults.ParseDcIpList(liveConfig.DcIp),
-            NullLogger<ProxyHostedService>.Instance);
+            ConfigDefaults.ParseDcIpList(liveConfig.MtProto.DcIp),
+            NullLogger<ProxyHostedService>.Instance)
+        {
+            // Авария прокси по умолчанию не должна завершать процесс тестового хоста.
+            FatalStop = fatalStop ?? (static () => { })
+        };
         return (service, history);
     }
 
     /// <summary>Потокобезопасный журнал вызовов заглушек: фиксирует порядок операций.</summary>
     private sealed class CallLog
     {
-        private readonly object sync = new();
+        private readonly Lock sync = new();
         private readonly List<string> calls = [];
 
         public void Add(string call)
@@ -180,7 +214,7 @@ public class ProxyHostedServiceTests
         {
             lock (sync)
             {
-                return calls.ToArray();
+                return [.. calls];
             }
         }
 
@@ -232,9 +266,35 @@ public class ProxyHostedServiceTests
             }
         }
 
-        private static async Task WaitForCancellationAsync(CancellationToken cancellationToken)
+        private static async Task WaitForCancellationAsync(CancellationToken cancellationToken) => await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Минимальная реализация <see cref="IHostApplicationLifetime"/>: фиксирует только
+    /// факт <see cref="StopApplication"/> через токен <see cref="ApplicationStopping"/>.
+    /// </summary>
+    private sealed class StubApplicationLifetime : IHostApplicationLifetime, IDisposable
+    {
+        private readonly CancellationTokenSource _stopping = new();
+        private readonly CancellationTokenSource _stopped = new();
+
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+
+        public CancellationToken ApplicationStopping => _stopping.Token;
+
+        public CancellationToken ApplicationStopped => _stopped.Token;
+
+        public void StopApplication()
         {
-            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            _stopping.Cancel();
+            _stopped.Cancel();
+        }
+
+        public void Dispose()
+        {
+            _stopping.Dispose();
+            _stopped.Dispose();
+            GC.SuppressFinalize(this);
         }
     }
 
@@ -244,8 +304,8 @@ public class ProxyHostedServiceTests
             Socket client,
             ClientContext context,
             ISessionTokenBinding? session,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("Handle не вызывается в тестах hosted-сервиса.");
+            CancellationToken cancellationToken)
+            => throw new NotSupportedException("Handle не вызывается в тестах hosted-сервиса.");
 
         public void Warmup(CancellationToken cancellationToken) => log.Add("session.Warmup");
     }
@@ -270,6 +330,12 @@ public class ProxyHostedServiceTests
 
         public IReadOnlyList<string> AvailableDomains(IReadOnlyList<string> workerDomains) => [];
 
+        public Task<(IRawWebSocket Ws, string Domain)?> ConnectOneAsync(
+            IReadOnlyList<string> workerDomains,
+            string fallbackDst,
+            int dc,
+            CancellationToken cancellationToken) => Task.FromResult<(IRawWebSocket Ws, string Domain)?>(null);
+
         public void ReportFailure(string workerDomain, Exception exception)
         {
         }
@@ -279,17 +345,36 @@ public class ProxyHostedServiceTests
         public void Reset() => log.Add("cfWorkerPool.Reset");
     }
 
+    private sealed class StubCfConnectionStrategy(CallLog log) : ICfConnectionStrategy
+    {
+        public void Reset() => log.Add("cfStrategy.Reset");
+
+        public bool PrefersTls() => true;
+
+        public bool TlsInCooldown(string name) => false;
+
+        public Task<(IRawWebSocket Ws, string Name)?> ConnectAsync(
+            IReadOnlyList<string> candidates,
+            Func<string, string> hostFor,
+            string label,
+            bool secure,
+            string path,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
+            => Task.FromResult<(IRawWebSocket Ws, string Name)?>(null);
+    }
+
     private sealed class StubCfDomainRefresher(CallLog log) : ICfDomainRefresher
     {
         public void Start(CancellationToken cancellationToken) => log.Add("cfDomainRefresher.Start");
 
-        public void Stop() => log.Add("cfDomainRefresher.Stop");
+        public void StopRefresh() => log.Add("cfDomainRefresher.Stop");
     }
 
     private sealed class StubCfH2Pool(CallLog log) : ICfH2Pool
     {
-        public Task<ICfH2Channel?> OpenAsync(int dc, string label, CancellationToken cancellationToken) =>
-            Task.FromResult<ICfH2Channel?>(null);
+        public Task<ICfH2Channel?> OpenAsync(int dc, string label, CancellationToken cancellationToken)
+            => Task.FromResult<ICfH2Channel?>(null);
 
         public Task CloseAsync()
         {
@@ -310,11 +395,11 @@ public class ProxyHostedServiceTests
             MsgSplitter? splitter,
             IPAddress? peer,
             string? tokenId,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("Мост не вызывается в тестах hosted-сервиса.");
+            CancellationToken cancellationToken)
+            => throw new NotSupportedException("Мост не вызывается в тестах hosted-сервиса.");
 
-        public Task<bool> DoFallback(FallbackRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult(false);
+        public Task<bool> DoFallback(FallbackRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(false);
 
         public void ResetTcpBackoff() => log.Add("bridge.ResetTcpBackoff");
     }

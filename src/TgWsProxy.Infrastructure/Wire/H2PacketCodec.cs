@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
-using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.Wire;
 
 namespace TgWsProxy.Infrastructure.Wire;
 
@@ -7,11 +9,8 @@ namespace TgWsProxy.Infrastructure.Wire;
 /// Разбор и сборка MTProto-пакетов для HTTP/2-транспорта через Cloudflare
 /// (порт upstream <c>_read_packet</c> / <c>_encode_reply</c> из <c>proxy/cf_h2.py</c>).
 /// </summary>
-public static class H2PacketCodec
+internal static class H2PacketCodec
 {
-    /// <summary>Минимальный допустимый размер MTProto-пакета.</summary>
-    public const int MinPacketLength = 24;
-
     private static readonly byte[] Zero8 = new byte[8];
 
     /// <summary>
@@ -58,7 +57,7 @@ public static class H2PacketCodec
             length = (int)(value & 0x7FFFFFFF);
         }
 
-        var limit = Protocol.H2MaxPacket + (secure ? Protocol.H2MaxPlainPadding : 0);
+        var limit = AppConstants.Protocol.H2MaxPacket + (secure ? AppConstants.Protocol.H2MaxPlainPadding : 0);
         if (length < MinPacketLength || length > limit)
         {
             throw new InvalidDataException($"native packet length outside supported range: {length}");
@@ -73,11 +72,11 @@ public static class H2PacketCodec
             if (body.AsSpan(0, 8).SequenceEqual(Zero8))
             {
                 packetLength = 20 + BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(16, 4));
-                maxPadding = Protocol.H2MaxPlainPadding;
+                maxPadding = AppConstants.Protocol.H2MaxPlainPadding;
             }
             else
             {
-                packetLength = 24 + ((length - 24) / 16 * 16);
+                packetLength = 24 + (length - 24) / 16 * 16;
                 maxPadding = 15;
             }
 
@@ -91,7 +90,7 @@ public static class H2PacketCodec
             body = body.AsSpan(0, packetLength).ToArray();
         }
 
-        if (body.Length % 4 != 0 || body.Length > Protocol.H2MaxPacket)
+        if (body.Length % 4 != 0 || body.Length > AppConstants.Protocol.H2MaxPacket)
         {
             throw new InvalidDataException("invalid native packet alignment or size");
         }
@@ -103,13 +102,13 @@ public static class H2PacketCodec
     /// Кодирует ответ Telegram в кадр соответствующего MTProto-протокола
     /// (порт upstream <c>_encode_reply</c>).
     /// </summary>
-    /// <param name="body">Тело ответа (кратно 4 байтам, не больше <see cref="Protocol.H2MaxPacket"/>).</param>
+    /// <param name="body">Тело ответа (кратно 4 байтам, не больше <see cref="AppConstants.Protocol.H2MaxPacket"/>).</param>
     /// <param name="protoTag">4 байта proto tag текущей сессии.</param>
     /// <returns>Готовый к отправке клиенту кадр.</returns>
     /// <exception cref="InvalidDataException">Тело пустое, не выровнено или слишком велико.</exception>
     public static byte[] EncodeReply(byte[] body, byte[] protoTag)
     {
-        if (body.Length == 0 || body.Length % 4 != 0 || body.Length > Protocol.H2MaxPacket)
+        if (body.Length == 0 || body.Length % 4 != 0 || body.Length > AppConstants.Protocol.H2MaxPacket)
         {
             throw new InvalidDataException($"invalid HTTP MTProto response length: {body.Length}");
         }

@@ -5,6 +5,7 @@ using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
 using TgWsProxy.Infrastructure.MtProto;
+using TgWsProxy.Infrastructure.Transport;
 
 namespace TgWsProxy.Infrastructure.WebProxy;
 
@@ -31,7 +32,7 @@ internal sealed class WebProxyRelaySession(
             return null;
         }
 
-        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxyBasePath);
+        var basePath = BridgeCapabilityVerifier.NormalizeBasePath(cfg.WebProxy.BasePath);
         var candidates = tokens.HandshakeOrder;
         for (var i = 0; i < candidates.Count; i++)
         {
@@ -75,7 +76,6 @@ internal sealed class WebProxyRelaySession(
 
         return new WebProxyRelayLease(
             (stream, streamCt) => BridgeStreamAsync(stream, token, scope, peer, streamCt),
-            sessionCts.Token,
             () =>
             {
                 stats.DecConnectionsActive();
@@ -89,7 +89,8 @@ internal sealed class WebProxyRelaySession(
                 // чтобы не разбирать CTS из собственного callback.
                 sessionCts.Cancel();
                 registryLease.Dispose();
-            });
+            },
+            sessionCts.Token);
     }
 
     /// <summary>
@@ -105,7 +106,15 @@ internal sealed class WebProxyRelaySession(
     {
         try
         {
-            var init = new byte[Protocol.HandshakeLen];
+            // Структурированная корреляция relay-потока: tokenId + streamId доступны для поиска
+            // во всех событиях этого потока (bad handshake, bridge error и т.д.).
+            using var streamScope = logger.BeginScope(new Dictionary<string, object>
+            {
+                ["TokenId"] = token.Id,
+                ["StreamId"] = stream.StreamId,
+            });
+
+            var init = new byte[AppConstants.Protocol.HandshakeLen];
             await ReadExactlyAsync(stream, init, ct).ConfigureAwait(false);
 
             var handshake = inspector.TryHandshake(init, token.Secret);

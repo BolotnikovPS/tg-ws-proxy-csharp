@@ -4,6 +4,8 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.Ws;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
@@ -31,21 +33,15 @@ internal sealed class WsPool(
     /// <summary>Максимальная задержка backoff наполнения (REFILL_BACKOFF_MAX).</summary>
     private static readonly TimeSpan RefillBackoffMax = TimeSpan.FromSeconds(3600);
 
-    /// <summary>SNI для domain fronting (upstream использует этот домен вместо реального).</summary>
-    private const string FrontingSni = "sprinthost.ru";
 
-    /// <summary>Таймаут подключения в режиме fronting (секунды).</summary>
-    private const int FrontedTimeoutSeconds = 7;
 
-    /// <summary>Таймаут обычного подключения (секунды).</summary>
-    private const int PlainTimeoutSeconds = 8;
 
     private readonly Dictionary<PoolKey, List<PooledWs>> idle = [];
     private readonly HashSet<PoolKey> known = [];
     private readonly HashSet<PoolKey> refilling = [];
     private readonly Dictionary<PoolKey, int> refillFailures = [];
     private readonly Dictionary<PoolKey, DateTimeOffset> refillAfter = [];
-    private readonly object sync = new();
+    private readonly Lock sync = new();
     private CancellationTokenSource? lifetime;
     private bool sweeperStarted;
 
@@ -58,7 +54,7 @@ internal sealed class WsPool(
     /// <inheritdoc />
     public IRawWebSocket? TryGet(int dc, bool isMedia, bool isTestDc)
     {
-        if (config.WsPoolSize <= 0 || !TryResolveTarget(dc, out var targetIp))
+        if (config.MtProto.WsPoolSize <= 0 || !TryResolveTarget(dc, out var targetIp))
         {
             return null;
         }
@@ -112,7 +108,7 @@ internal sealed class WsPool(
     /// <inheritdoc />
     public void Warmup()
     {
-        if (config.WsPoolSize <= 0)
+        if (config.MtProto.WsPoolSize <= 0)
         {
             return;
         }
@@ -187,7 +183,7 @@ internal sealed class WsPool(
     /// </summary>
     private void ScheduleRefill(PoolKey key, string targetIp)
     {
-        if (config.WsPoolSize <= 0)
+        if (config.MtProto.WsPoolSize <= 0)
         {
             return;
         }
@@ -224,14 +220,14 @@ internal sealed class WsPool(
     {
         try
         {
-            var needed = config.WsPoolSize - CountIdle(key);
+            var needed = config.MtProto.WsPoolSize - CountIdle(key);
             if (needed <= 0)
             {
                 return;
             }
 
             var domains = WsDomains(key.Dc, key.IsMedia);
-            var path = key.IsTestDc ? Protocol.WsPathTest : Protocol.WsPath;
+            var path = key.IsTestDc ? AppConstants.Protocol.WsPathTest : AppConstants.Protocol.WsPath;
             var scope = $"pool DC{key.Dc}{(key.IsTestDc ? "t" : "")}{(key.IsMedia ? "m" : "")}";
 
             var tasks = new Task<IRawWebSocket?>[needed];
@@ -311,7 +307,7 @@ internal sealed class WsPool(
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var fronted = (attempt == 0) == frontingFirst;
+                var fronted = attempt == 0 == frontingFirst;
                 var timeout = TimeSpan.FromSeconds(fronted ? FrontedTimeoutSeconds : PlainTimeoutSeconds);
                 var sni = fronted ? FrontingSni : null;
 
@@ -409,7 +405,7 @@ internal sealed class WsPool(
                 pending = [];
                 foreach (var key in known)
                 {
-                    if (CountIdleLocked(key) >= config.WsPoolSize)
+                    if (CountIdleLocked(key) >= config.MtProto.WsPoolSize)
                     {
                         continue;
                     }

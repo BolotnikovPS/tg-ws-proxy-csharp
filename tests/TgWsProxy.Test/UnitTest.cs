@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
 using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
@@ -5,6 +6,7 @@ using TgWsProxy.Application.StartConfig;
 using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.Instances;
 using TgWsProxy.Infrastructure.MtProto;
+using TgWsProxy.Infrastructure.Transport;
 using TgWsProxy.Infrastructure.Wire;
 
 namespace TgWsProxy.Test;
@@ -21,15 +23,14 @@ public class UnitTest
         var cfg = new Config();
         ConfigDefaults.Apply(cfg);
 
-        Assert.Equal(1443, cfg.Port);
-        Assert.Equal("127.0.0.1", cfg.Host);
-        Assert.Equal(4, cfg.WsPoolSize);
-        Assert.Equal(5, cfg.LogMaxMegabytes);
-        Assert.Equal(1, cfg.LogRetainedFileCount);
-        Assert.Equal(256, cfg.SocketBufferKb);
-        Assert.True(cfg.CfProxyEnabled);
-        Assert.True(cfg.CfProxyH2Media);
-        Assert.Equal(ConfigDefaults.DefaultDcIp, cfg.DcIp);
+        Assert.Equal(1443, cfg.MtProto.Port);
+        Assert.Equal(4, cfg.MtProto.WsPoolSize);
+        Assert.Equal(5, cfg.Logs.MaxMegabytes);
+        Assert.Equal(1, cfg.Logs.RetainedFileCount);
+        Assert.Equal(256, cfg.MtProto.SocketBufferKb);
+        Assert.True(cfg.CfProxy.Enabled);
+        Assert.True(cfg.CfProxy.H2Media);
+        Assert.Equal(ConfigDefaults.DefaultDcIp, cfg.MtProto.DcIp);
     }
 
     [Fact]
@@ -40,7 +41,7 @@ public class UnitTest
         ConfigDefaults.Apply(cfg);
         ConfigDefaults.Apply(cfg);
 
-        Assert.Equal(ConfigDefaults.DefaultDcIp, cfg.DcIp);
+        Assert.Equal(ConfigDefaults.DefaultDcIp, cfg.MtProto.DcIp);
     }
 
     [Fact]
@@ -61,82 +62,37 @@ public class UnitTest
     }
 
     [Fact]
-    public void BootstrapOptions_Defaults_To_No_ConfigPath()
+    public void BootstrapOptions_Empty_Args_Are_Accepted()
     {
         var options = BootstrapOptions.Parse([]);
 
-        Assert.Null(options.ConfigPath);
-        Assert.False(options.ShowHelp);
-        Assert.False(options.ShowVersion);
-    }
-
-    [Theory]
-    [InlineData(new[] { "--config", "a.json" }, "a.json")]
-    [InlineData(new[] { "--config=a.json" }, "a.json")]
-    public void BootstrapOptions_Parses_Config_Both_Forms(string[] args, string expected)
-    {
-        Assert.Equal(expected, BootstrapOptions.Parse(args).ConfigPath);
+        Assert.Same(BootstrapOptions.Empty, options);
     }
 
     [Fact]
-    public void BootstrapOptions_Last_Config_Wins()
+    public void BootstrapOptions_Rejects_Removed_Config_Flag()
     {
-        var options = BootstrapOptions.Parse(["--config", "a.json", "--config=b.json"]);
-
-        Assert.Equal("b.json", options.ConfigPath);
-    }
-
-    [Fact]
-    public void BootstrapOptions_Rejects_Missing_Config_Path()
-    {
+        // --config удалён: путь к файлу задаёт только переменная окружения TGWS_CONFIG.
+        Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config", "a.json"]));
+        Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config=a.json"]));
         Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config"]));
-        Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config="]));
-        Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config", "   "]));
+
+        var exception = Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse(["--config", "ignored.json"]));
+        Assert.Contains("TGWS_CONFIG", exception.Message);
     }
 
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void BootstrapOptions_Help_Flags_Are_Recognized(string flag)
-    {
-        Assert.True(BootstrapOptions.Parse([flag]).ShowHelp);
-    }
-
-    [Fact]
-    public void BootstrapOptions_Version_Flag_Is_Recognized()
-        => Assert.True(BootstrapOptions.Parse(["--version"]).ShowVersion);
-
-    [Fact]
-    public void BootstrapOptions_Help_Text_Documents_Remaining_Options()
-    {
-        // Справка обязана перечислять всё, что парсер ещё понимает.
-        Assert.Contains("--config", BootstrapOptions.HelpText);
-        Assert.Contains("--help", BootstrapOptions.HelpText);
-        Assert.Contains("--version", BootstrapOptions.HelpText);
-    }
-
-    [Fact]
-    public void BootstrapOptions_Help_Text_Does_Not_Advertise_Removed_Flags()
-    {
-        // Конфигурация переехала в config.json (F-1.10): прежние флаги не рекламируются.
-        string[] removed =
-        [
-            "--port", "--host", "--secret", "--dc-ip", "--cfproxy-domain",
-            "--no-cfproxy", "--no-h2", "--no-secure", "--proxy-protocol",
-            "--metrics-port", "--metrics-host", "--verbose"
-        ];
-
-        foreach (var flag in removed)
-        {
-            Assert.DoesNotContain(flag, BootstrapOptions.HelpText);
-        }
-    }
+    [InlineData("--version")]
+    public void BootstrapOptions_Rejects_Info_Flags(string flag)
+        // Справка и версия удалены: аргументы командной строки не поддерживаются.
+        => Assert.Throws<ArgumentException>(() => BootstrapOptions.Parse([flag]));
 
     [Theory]
-    [InlineData("--port", "port")]
+    [InlineData("--port", "mtproto.port")]
     [InlineData("--secret", "tokens")]
-    [InlineData("--dc-ip", "dcIp")]
-    [InlineData("--metrics-port", "metricsPort")]
+    [InlineData("--dc-ip", "mtproto.dcIp")]
     [InlineData("--verbose", "verbose")]
     public void BootstrapOptions_Legacy_Flag_Error_Points_To_Json_Key(string flag, string jsonKey)
     {
@@ -188,58 +144,39 @@ public class UnitTest
     {
         Assert.True(new Config().H2Enabled);
         Assert.False(new Config { DisableSecure = true }.H2Enabled);
-        Assert.False(new Config { CfProxyEnabled = false }.H2Enabled);
+        Assert.False(new Config { CfProxy = new CfProxyConfig { Enabled = false } }.H2Enabled);
         Assert.False(new Config { ForceTestDc = true }.H2Enabled);
-        Assert.False(new Config { CfProxyH2Media = false }.H2Enabled);
+        Assert.False(new Config { CfProxy = new CfProxyConfig { H2Media = false } }.H2Enabled);
     }
 
     [Fact]
     public void ConfigValidator_Rejects_BadPort()
     {
-        var cfg = TestConfig.Create(c => c.Port = 70000);
+        var cfg = TestConfig.Create(c => c.MtProto.Port = 70000);
         Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(cfg));
-    }
-
-    [Fact]
-    public void ConfigValidator_Rejects_Disabled_Web_Port()
-    {
-        // F-1.4: веб-сервер — единственный интерфейс управления, отключить его нулём нельзя.
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.MetricsPort = 0)));
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.MetricsPort = 70000)));
-        ConfigValidator.Validate(TestConfig.Create(c => c.MetricsPort = 1));
-        ConfigValidator.Validate(TestConfig.Create(c => c.MetricsPort = 65535));
-    }
-
-    [Fact]
-    public void ConfigValidator_Rejects_Empty_MetricsHost()
-    {
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.MetricsHost = "  ")));
     }
 
     [Fact]
     public void ConfigValidator_Rejects_WsTimeout_OutOfRange()
     {
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.WsConnectTimeoutSeconds = 0)));
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.WsConnectTimeoutSeconds = 400)));
+        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.MtProto.WsConnectTimeoutSeconds = 0)));
+        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c => c.MtProto.WsConnectTimeoutSeconds = 400)));
     }
 
     [Fact]
-    public void ConfigValidator_Rejects_Timeseries_Step_Above_Window()
-    {
-        Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c =>
-        {
-            c.TimeseriesWindowSeconds = 60;
-            c.TimeseriesStepSeconds = 120;
-        })));
-    }
+    public void ConfigValidator_Rejects_Timeseries_Step_Above_Window() => Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c =>
+                                                                               {
+                                                                                   c.TimeseriesWindowSeconds = 60;
+                                                                                   c.TimeseriesStepSeconds = 120;
+                                                                               })));
 
     [Fact]
     public void Config_Default_WsTimeout_Is_Ten_Seconds()
-        => Assert.Equal(10, new Config().WsConnectTimeoutSeconds);
+        => Assert.Equal(10, new Config().MtProto.WsConnectTimeoutSeconds);
 
     [Fact]
     public void Config_Default_WsMaxFrame_Is_Sixteen_MiB()
-        => Assert.Equal(16 * 1024 * 1024, new Config().WsMaxFrameBytes);
+        => Assert.Equal(16 * 1024 * 1024, new Config().MtProto.WsMaxFrameBytes);
 
     [Fact]
     public void Config_Default_Has_No_Tokens()
@@ -290,13 +227,13 @@ public class UnitTest
     public void ConfigValidator_Rejects_More_Than_Max_Tokens()
         => Assert.Throws<ArgumentException>(() => ConfigValidator.Validate(TestConfig.Create(c =>
         {
-            for (var i = 0; i <= ConfigValidator.MaxTokens; i++)
+            for (var i = 0; i <= AppConstants.Config.MaxTokens; i++)
             {
                 c.Tokens.Add(new ProxyToken
                 {
                     Id = "token-" + i,
                     Name = "token-" + i,
-                    Secret = i.ToString("x8").PadLeft(32, '0'),
+                    Secret = i.ToString("x8", CultureInfo.InvariantCulture).PadLeft(32, '0'),
                     Enabled = true,
                 });
             }
@@ -365,17 +302,17 @@ public class UnitTest
     }
 
     [Theory]
-    [InlineData(Protocol.ProtoAbridgedInt)]
-    [InlineData(Protocol.ProtoIntermediateInt)]
-    [InlineData(Protocol.ProtoPaddedIntermediateInt)]
+    [InlineData(AppConstants.Protocol.ProtoAbridgedInt)]
+    [InlineData(AppConstants.Protocol.ProtoIntermediateInt)]
+    [InlineData(AppConstants.Protocol.ProtoPaddedIntermediateInt)]
     public void MtProtoInspector_TryHandshake_RoundTrips_ProtoTag(int protoInt)
     {
         var secret = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
         var protoTag = protoInt switch
         {
-            Protocol.ProtoAbridgedInt => new byte[] { 0xEF, 0xEF, 0xEF, 0xEF },
-            Protocol.ProtoIntermediateInt => new byte[] { 0xEE, 0xEE, 0xEE, 0xEE },
-            _ => new byte[] { 0xDD, 0xDD, 0xDD, 0xDD },
+            AppConstants.Protocol.ProtoAbridgedInt => new byte[] { 0xEF, 0xEF, 0xEF, 0xEF },
+            AppConstants.Protocol.ProtoIntermediateInt => [0xEE, 0xEE, 0xEE, 0xEE],
+            _ => [0xDD, 0xDD, 0xDD, 0xDD],
         };
         var init = BuildClientInit(secret, protoTag, dcIdx: -2);
 
@@ -395,7 +332,7 @@ public class UnitTest
         var inspector = new MtProtoInspector(NullLogger<MtProtoInspector>.Instance);
         var relayInit = inspector.GenerateRelayInit([0xEF, 0xEF, 0xEF, 0xEF], 2);
 
-        Assert.Equal(Protocol.HandshakeLen, relayInit.Length);
+        Assert.Equal(AppConstants.Protocol.HandshakeLen, relayInit.Length);
         Assert.DoesNotContain(relayInit[0], (IReadOnlySet<byte>)Protocol.ReservedFirstBytes);
         Assert.NotEqual(new byte[] { 0, 0, 0, 0 }, relayInit[4..8]);
     }
@@ -457,7 +394,7 @@ public class UnitTest
     /// </summary>
     private static byte[] BuildClientInit(byte[] secret, byte[] protoTag, short dcIdx)
     {
-        var init = new byte[Protocol.HandshakeLen];
+        var init = new byte[AppConstants.Protocol.HandshakeLen];
         for (var i = 0; i < 56; i++)
         {
             init[i] = (byte)(i + 1);
@@ -471,7 +408,7 @@ public class UnitTest
         System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(tailPlain.AsSpan(4), dcIdx);
 
         using var cipher = new IncrementalCipher(decKey, iv);
-        Span<byte> keystream = stackalloc byte[Protocol.HandshakeLen];
+        Span<byte> keystream = stackalloc byte[AppConstants.Protocol.HandshakeLen];
         cipher.UpdateInto(Protocol.Zero64, keystream);
         for (var i = 0; i < 8; i++)
         {

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using static TgWsProxy.Domain.AppConstants.WebProxy;
 
 namespace TgWsProxy.Infrastructure.WebProxy;
 
@@ -15,18 +16,6 @@ namespace TgWsProxy.Infrastructure.WebProxy;
 /// </summary>
 public static class BridgeCapabilityVerifier
 {
-    /// <summary>Префикс контекста v1 (без <c>basePath</c>).</summary>
-    public const string ContextV1Prefix = "tdesktop-web-proxy-bridge-v1\n";
-
-    /// <summary>Префикс контекста v2 (с <c>basePath</c>).</summary>
-    public const string ContextV2Prefix = "tdesktop-web-proxy-bridge-v2\n";
-
-    /// <summary>Максимальная длина <c>basePath</c> после нормализации.</summary>
-    public const int MaxBasePathLength = 128;
-
-    /// <summary>Длина capability в байтах (HMAC-SHA256).</summary>
-    public const int CapabilityByteLength = 32;
-
     /// <summary>
     /// Нормализует basePath к голому слагу без ведущего/хвостового <c>/</c>: <c>""</c> для корня,
     /// иначе <c>"v1"</c>. Один источник истины и для маршрутов bridge, и для контекста HMAC v2.
@@ -81,7 +70,7 @@ public static class BridgeCapabilityVerifier
         public static string Encode(ReadOnlySpan<byte> data)
         {
             var base64 = Convert.ToBase64String(data);
-            Span<char> buffer = base64.Length <= 256 ? stackalloc char[base64.Length] : new char[base64.Length];
+            var buffer = base64.Length <= 256 ? stackalloc char[base64.Length] : new char[base64.Length];
             var written = 0;
             for (var i = 0; i < base64.Length; i++)
             {
@@ -119,7 +108,7 @@ public static class BridgeCapabilityVerifier
             var padding = rem == 0 ? 0 : 4 - rem;
             var base64Length = input.Length + padding;
             char[]? rented = null;
-            Span<char> base64 = base64Length <= 512
+            var base64 = base64Length <= 512
                 ? stackalloc char[base64Length]
                 : (rented = System.Buffers.ArrayPool<char>.Shared.Rent(base64Length)).AsSpan(0, base64Length);
 

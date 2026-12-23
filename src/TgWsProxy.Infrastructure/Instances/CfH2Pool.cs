@@ -1,7 +1,10 @@
 using Microsoft.Extensions.Logging;
 using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.CfH2Pool;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
@@ -11,14 +14,14 @@ namespace TgWsProxy.Infrastructure.Instances;
 /// <c>kws{dc}.{baseDomain}</c> и выдаёт каналы поверх них.
 /// </summary>
 internal sealed class CfH2Pool(
+    Config config,
     ICfDomainBalancer balancer,
+    ICfConnectionStrategy cfStrategy,
     IProxyStats stats,
     ILogger<CfH2Pool> logger) : ICfH2Pool
 {
-    private const double DomainCooldownSeconds = 30.0;
-    private const double SetupTimeoutSeconds = 8.0;
 
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly Dictionary<string, CfH2Lane> _lanes = [];
     private readonly Dictionary<string, SemaphoreSlim> _locks = [];
     private readonly Dictionary<string, double> _failedUntil = [];
@@ -108,6 +111,16 @@ internal sealed class CfH2Pool(
         foreach (var baseDomain in balancer.DomainsForDc(dc))
         {
             var host = $"kws{dc}.{baseDomain}";
+
+            // upstream cf_h2.py: домен, чей TLS только что таймаутил по WS,
+            // не открываем и здесь — иначе H2 повторит тот же неудачный дозвон.
+            if (cfStrategy.TlsInCooldown(baseDomain))
+            {
+                logger.LogDebug(
+                    "[{Label}] H2 DC{Dc} skip {Domain}: TLS in cooldown", label, dc, baseDomain);
+                continue;
+            }
+
             var hostLock = GetHostLock(host);
             await hostLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -139,7 +152,7 @@ internal sealed class CfH2Pool(
                         _nextLane++;
                     }
 
-                    lane = new CfH2Lane(host, _nextLane, stats, logger);
+                    lane = new CfH2Lane(host, _nextLane, stats, logger, config.MtProto.AllowInvalidCertificates);
                     try
                     {
                         await lane.PreflightAsync(cancellationToken).ConfigureAwait(false);

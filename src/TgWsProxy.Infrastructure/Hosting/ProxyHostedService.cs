@@ -3,9 +3,11 @@ using System.Net.Sockets;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TgWsProxy.Application.Abstractions;
+using TgWsProxy.Application.Logic;
 using TgWsProxy.Application.StartConfig;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.FakeTls;
 using TgWsProxy.Infrastructure.Instances;
 using TgWsProxy.Infrastructure.Metrics;
 using TgWsProxy.Infrastructure.Session;
@@ -35,6 +37,7 @@ public sealed class ProxyHostedService(
     IProxyStats stats,
     IWsPool wsPool,
     ICfWorkerPool cfWorkerPool,
+    ICfConnectionStrategy cfStrategy,
     ICfDomainRefresher cfDomainRefresher,
     ICfH2Pool cfH2Pool,
     ITcpBridgeService bridgeService,
@@ -60,7 +63,6 @@ public sealed class ProxyHostedService(
 
     private volatile bool _restarting;
     private int _restartCount;
-    private DateTimeOffset? _lastRestartAt;
 
     /// <summary>Признак того, что прокси уже запущен (хостом или вручную).</summary>
     public bool IsStarted => Volatile.Read(ref _started) == 1;
@@ -69,8 +71,9 @@ public sealed class ProxyHostedService(
     public bool Faulted => _faulted;
 
     /// <summary>
-    /// Завершается, когда цикл приёма соединений остановлен. Точка входа ждёт эту задачу,
-    /// чтобы сохранить прежний код возврата процесса.
+    /// Завершается, когда цикл приёма соединений остановлен. После перехода на
+    /// <c>app.RunAsync()</c> точка входа больше не ждёт эту задачу явно, но она остаётся
+    /// точкой наблюдения за жизненным циклом и используется в тестах.
     /// </summary>
     public Task Completion => _runTask ?? Task.CompletedTask;
 
@@ -89,7 +92,10 @@ public sealed class ProxyHostedService(
     public int RestartCount => Volatile.Read(ref _restartCount);
 
     /// <inheritdoc />
-    public DateTimeOffset? LastRestartAt => _lastRestartAt;
+    public DateTimeOffset? LastRestartAt { get; private set; }
+
+    /// <summary>Останавливает хост после аварии прокси (подменяется в тестах).</summary>
+    internal Action FatalStop { get; set; } = DefaultFatalStop;
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
@@ -164,9 +170,8 @@ public sealed class ProxyHostedService(
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(RestartTimeout);
 
-            var oldHost = config.Host;
-            var oldPort = config.Port;
-            var endpoint = new IPEndPoint(IPAddress.Parse(candidate.Host), candidate.Port);
+            var oldPort = config.MtProto.Port;
+            var endpoint = new IPEndPoint(IPAddress.Any, candidate.MtProto.Port);
             var dropped = 0;
 
             try
@@ -188,8 +193,8 @@ public sealed class ProxyHostedService(
                 // Прежняя привязка восстановлена самим сервером: возвращаем подсистемы в работу,
                 // чтобы прокси не остался без пулов.
                 StartSubsystems(_cts?.Token ?? CancellationToken.None);
-                logger.LogWarning(ex, "Listener rebind to {Host}:{Port} failed, rolled back", candidate.Host, candidate.Port);
-                return ListenerRestartResult.Failed($"Cannot bind {candidate.Host}:{candidate.Port}: {ex.Message}");
+                logger.LogWarning(ex, "Listener rebind to port {Port} failed, rolled back", candidate.MtProto.Port);
+                return ListenerRestartResult.Failed($"Cannot bind port {candidate.MtProto.Port}: {ex.Message}");
             }
             catch (OperationCanceledException)
             {
@@ -206,14 +211,12 @@ public sealed class ProxyHostedService(
             StartSubsystems(_cts?.Token ?? CancellationToken.None);
 
             Interlocked.Increment(ref _restartCount);
-            _lastRestartAt = DateTimeOffset.UtcNow;
+            LastRestartAt = DateTimeOffset.UtcNow;
 
             logger.LogInformation(
-                "Listener restarted: {OldHost}:{OldPort} -> {NewHost}:{NewPort}, {Dropped} session(s) dropped",
-                oldHost,
+                "Listener restarted: {OldPort} -> {NewPort}, {Dropped} session(s) dropped",
                 oldPort,
-                candidate.Host,
-                candidate.Port,
+                candidate.MtProto.Port,
                 dropped);
 
             return ListenerRestartResult.Ok(dropped);
@@ -247,6 +250,9 @@ public sealed class ProxyHostedService(
     {
         bridgeService.ResetTcpBackoff();
         wsPool.Reset();
+        // upstream: reset_cf_timeouts() при старте — охлаждения доменов и статистика
+        // TLS/plain не должны переживать перезапуск листенера.
+        cfStrategy.Reset();
         cfWorkerPool.Reset();
         cfDomainRefresher.Start(token);
 
@@ -257,7 +263,7 @@ public sealed class ProxyHostedService(
     /// <summary>Останавливает пулы и refresher в порядке F-1.3.</summary>
     private async Task StopSubsystemsAsync()
     {
-        cfDomainRefresher.Stop();
+        cfDomainRefresher.StopRefresh();
         wsPool.Reset();
         cfWorkerPool.Reset();
 
@@ -280,7 +286,7 @@ public sealed class ProxyHostedService(
     {
         ConfigDtoMapper.Apply(ConfigDtoMapper.FromConfig(candidate), config);
 
-        var updated = ConfigDefaults.ParseDcIpList(candidate.DcIp);
+        var updated = ConfigDefaults.ParseDcIpList(candidate.MtProto.DcIp);
         dcOptions.Clear();
         foreach (var (dc, ip) in updated)
         {
@@ -292,6 +298,7 @@ public sealed class ProxyHostedService(
     {
         try
         {
+            await ProfileFakeTlsAsync(token).ConfigureAwait(false);
             await server.Run(token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -302,7 +309,56 @@ public sealed class ProxyHostedService(
         {
             _faulted = true;
             logger.LogCritical(ex, "Server crashed");
+
+            // Прокси мёртв: оставлять процесс живым нельзя — /healthz продолжал бы отвечать 200
+            // при неработающем прокси. Завершаем процесс с кодом 1 сразу (P1-1).
+            FatalStop();
         }
+    }
+
+    /// <summary>
+    /// Жёстко завершает процесс с кодом 1: graceful-остановка к этому моменту уже невозможна —
+    /// прокси не работает, и осталось только отдать супервизору (Docker/systemd) реальный статус,
+    /// чтобы он перезапустил контейнер вместо «зелёного» процесса без прокси.
+    /// </summary>
+    private static void DefaultFatalStop() => Environment.Exit(1);
+
+    /// <summary>
+    /// Снимает профиль Fake TLS с сайта маскировки до начала прослушивания (upstream
+    /// <c>_run</c>): размер первой зашифрованной записи ответа. Порядок важен — домен
+    /// маскировки может указывать на этот же хост, и тогда мы ответили бы сами себе.
+    /// </summary>
+    private async Task ProfileFakeTlsAsync(CancellationToken token)
+    {
+        var domain = config.FakeTlsDomain;
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            FakeTlsCodec.SetProfiledAppDataLength(null);
+            return;
+        }
+
+        var length = await FakeTlsCodec
+            .ProbeAppDataLengthAsync(
+                domain,
+                AppConstants.FakeTls.MaskingPort,
+                TimeSpan.FromSeconds(AppConstants.FakeTls.ProfileProbeTimeoutSeconds),
+                token)
+            .ConfigureAwait(false);
+
+        if (length is null)
+        {
+            FakeTlsCodec.SetProfiledAppDataLength(null);
+            logger.LogWarning(
+                "Fake TLS profile unavailable, ServerHello uses random record sizes (domain={Domain})",
+                domain);
+            return;
+        }
+
+        FakeTlsCodec.SetProfiledAppDataLength(length);
+        logger.LogInformation(
+            "Fake TLS profile: first encrypted record {Length} bytes (domain={Domain})",
+            length,
+            domain);
     }
 
     private async Task RunPeriodicAsync(

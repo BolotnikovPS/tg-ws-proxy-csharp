@@ -4,6 +4,8 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain;
 using TgWsProxy.Domain.Abstractions;
+using TgWsProxy.Infrastructure.WebProxy;
+using static TgWsProxy.Domain.AppConstants.Metrics;
 
 namespace TgWsProxy.Web;
 
@@ -20,17 +22,8 @@ namespace TgWsProxy.Web;
 /// Счётчики публикуются через <c>IncTo</c>: значения в снимке кумулятивные, поэтому
 /// повторный сбор всегда даёт актуальное значение без ведения дельт.
 /// </remarks>
-public sealed class ProxyMetrics
+internal sealed class ProxyMetrics
 {
-    /// <summary>Content-Type экспозиции Prometheus (text format 0.0.4).</summary>
-    public const string ContentType = "text/plain; version=0.0.4; charset=utf-8";
-
-    /// <summary>Префикс глобальных метрик прокси.</summary>
-    public const string Prefix = "tgwsproxy";
-
-    /// <summary>Префикс метрик по парам (IP, токен).</summary>
-    public const string PeerPrefix = "tgws_peer";
-
     private static readonly (string Name, string Help)[] GlobalCounters =
     [
         ("connections_total", "Total accepted proxy connections, including rejected ones."),
@@ -56,10 +49,8 @@ public sealed class ProxyMetrics
         ("cf_pool_misses_total", "Cloudflare worker pool misses."),
         ("peer_tracking_overflow_total", "Per-peer tracking entries rejected by the registry limit."),
     ];
-
-    private readonly CollectorRegistry registry = Metrics.NewCustomRegistry();
     private readonly MetricFactory factory;
-    private readonly Dictionary<string, Counter> counters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Counter> counters = [with(StringComparer.Ordinal)];
     private readonly IProxyStats stats;
     private readonly IPeerStatsRegistry peerStats;
     private readonly PeerStatsSnapshotCache snapshotCache;
@@ -74,6 +65,13 @@ public sealed class ProxyMetrics
     private readonly Counter peerConnectionsTotal;
     private readonly Counter peerWsErrors;
     private readonly Gauge peerConnectionsActive;
+    private readonly Counter botapiRequestsTotal;
+    private readonly Counter botapiRequestErrorsTotal;
+    private readonly Gauge listenerUp;
+    private readonly Counter listenerRestarts;
+    private readonly Gauge webProxySessions;
+    private readonly IListenerController? listener;
+    private readonly WebProxySessionManager? sessionManager;
 
     // Пары (ip, token), по которым метрики уже экспортированы: нужны, чтобы
     // снимать серии, выпавшие из top-N или исчезнувшие из реестра (N-12).
@@ -86,13 +84,30 @@ public sealed class ProxyMetrics
     /// <param name="peerStats">Реестр статистики по парам (IP, токен).</param>
     /// <param name="snapshotCache">Кэш снимка реестра «IP, токен» (P0-2).</param>
     /// <param name="config">Действующая конфигурация (влияет на состав серий).</param>
-    public ProxyMetrics(IProxyStats stats, IPeerStatsRegistry peerStats, PeerStatsSnapshotCache snapshotCache, Config config)
+    /// <param name="listener">
+    /// Контроллер листенера (P2-3): даёт состояние и число перезапусков. Необязателен:
+    /// тестовый хост может не поднимать <c>ProxyHostedService</c>, тогда соответствующие
+    /// серии экспортируются нулями и это явно видно в <c>/metrics</c>.
+    /// </param>
+    /// <param name="sessionManager">
+    /// Менеджер сессий WEB-моста (P2-3). Необязателен по той же причине; без него
+    /// счётчик активных сессий моста равен нулю.
+    /// </param>
+    public ProxyMetrics(
+        IProxyStats stats,
+        IPeerStatsRegistry peerStats,
+        PeerStatsSnapshotCache snapshotCache,
+        Config config,
+        IListenerController? listener = null,
+        WebProxySessionManager? sessionManager = null)
     {
         this.stats = stats;
         this.peerStats = peerStats;
         this.snapshotCache = snapshotCache;
         this.config = config;
-        factory = Metrics.WithCustomRegistry(registry);
+        this.listener = listener;
+        this.sessionManager = sessionManager;
+        factory = Metrics.WithCustomRegistry(Registry);
 
         foreach (var (name, help) in GlobalCounters)
         {
@@ -118,6 +133,11 @@ public sealed class ProxyMetrics
         peerConnectionsActive = CreateGauge(
             $"{PeerPrefix}_connections_active", "Active client sessions per (IP, token).", labelNames);
 
+        botapiRequestsTotal = CreateCounter(
+            $"{Prefix}_botapi_requests_total", "Bot API HTTP requests received.");
+        botapiRequestErrorsTotal = CreateCounter(
+            $"{Prefix}_botapi_request_errors_total", "Bot API requests that returned an error or a transport failure.");
+
         HealthStatusGauge = CreateGauge(
             "healthcheck_status",
             "Status of each ASP.NET Core health check (0=unhealthy, 1=degraded, 2=healthy).",
@@ -128,7 +148,17 @@ public sealed class ProxyMetrics
             "Duration of each ASP.NET Core health check in seconds.",
             ["name"]);
 
-        registry.AddBeforeCollectCallback(Update);
+        listenerUp = CreateGauge(
+            $"{Prefix}_listener_up",
+            "1 when the proxy listener accepts new connections, 0 when it is restarting or unavailable.");
+        listenerRestarts = CreateCounter(
+            $"{Prefix}_listener_restarts_total",
+            "Listener rebinds performed since process start.");
+        webProxySessions = CreateGauge(
+            $"{Prefix}_webproxy_sessions",
+            "Active WEB proxy bridge sessions.");
+
+        Registry.AddBeforeCollectCallback(Update);
     }
 
     /// <summary>
@@ -145,7 +175,7 @@ public sealed class ProxyMetrics
     public Gauge HealthDurationGauge { get; }
 
     /// <summary>Реестр метрик приложения (используется публикатором длительности проверок).</summary>
-    public CollectorRegistry Registry => registry;
+    public CollectorRegistry Registry { get; } = Metrics.NewCustomRegistry();
 
     /// <summary>Секунды с момента старта процесса прокси.</summary>
     public double UptimeSeconds => uptime.Elapsed.TotalSeconds;
@@ -155,8 +185,14 @@ public sealed class ProxyMetrics
     /// </summary>
     /// <param name="destination">Поток ответа.</param>
     /// <param name="cancellationToken">Токен отмены запроса.</param>
-    public Task CollectAsync(Stream destination, CancellationToken cancellationToken) =>
-        registry.CollectAndExportAsTextAsync(destination, cancellationToken);
+    public Task CollectAsync(Stream destination, CancellationToken cancellationToken)
+        => Registry.CollectAndExportAsTextAsync(destination, cancellationToken);
+
+    /// <summary>Инкремент счётчика входящих Bot API-запросов.</summary>
+    public void IncBotApiRequest() => botapiRequestsTotal.Inc();
+
+    /// <summary>Инкремент счётчика Bot API-запросов, завершившихся ошибкой.</summary>
+    public void IncBotApiRequestError() => botapiRequestErrorsTotal.Inc();
 
     /// <summary>
     /// Снимает значения со счётчиков прокси перед сбором метрик.
@@ -192,6 +228,17 @@ public sealed class ProxyMetrics
         connectionsActive.Set(snapshot.ConnectionsActive);
         peerTracked.Set(peerStats.TrackedPeers);
 
+        // P2-3: состояние листенера и число его перезапусков. Раньше эти величины
+        // были видны только в логе старта и в /healthz, поэтому «листенер ушёл в
+        // вечный рестарт» не отражался ни на одном графике.
+        listenerUp.Set(listener is null || listener.State == ListenerState.Listening ? 1 : 0);
+        if (listener is not null)
+        {
+            listenerRestarts.IncTo(listener.RestartCount);
+        }
+
+        webProxySessions.Set(sessionManager?.SessionCount ?? 0);
+
         UpdatePeers();
     }
 
@@ -204,7 +251,7 @@ public sealed class ProxyMetrics
         var limit = config.PrometheusTopPeers;
         var current = new HashSet<(string Ip, string Token)>();
 
-        if (config.EnablePerIpStats && limit > 0)
+        if (config.Stats.Enabled && limit > 0)
         {
             var peers = TopPeers(snapshotCache.Get(), limit);
 
@@ -222,9 +269,9 @@ public sealed class ProxyMetrics
             }
         }
 
-        foreach (var stale in exportedPeers.Where(peer => !current.Contains(peer)).ToArray())
+        foreach (var (Ip, Token) in exportedPeers.Where(peer => !current.Contains(peer)).ToArray())
         {
-            string[] labels = [stale.Ip, stale.Token];
+            string[] labels = [Ip, Token];
             peerBytesUp.RemoveLabelled(labels);
             peerBytesDown.RemoveLabelled(labels);
             peerConnectionsTotal.RemoveLabelled(labels);
@@ -287,10 +334,10 @@ public sealed class ProxyMetrics
         return result;
     }
 
-    private static bool IsBetter(PeerStatsSnapshot candidate, (long TotalBytes, string Ip) worst) =>
-        candidate.TotalBytes > worst.TotalBytes
-        || (candidate.TotalBytes == worst.TotalBytes
-            && string.CompareOrdinal(candidate.Ip, worst.Ip) < 0);
+    private static bool IsBetter(PeerStatsSnapshot candidate, (long TotalBytes, string Ip) worst)
+        => candidate.TotalBytes > worst.TotalBytes
+        || candidate.TotalBytes == worst.TotalBytes
+            && string.CompareOrdinal(candidate.Ip, worst.Ip) < 0;
 
     private void SetCounter(string name, long value) => counters[name].IncTo(value);
 
@@ -303,12 +350,12 @@ public sealed class ProxyMetrics
     /// <c>Metrics.DefaultRegistry</c>, поэтому несколько приложений в одном процессе
     /// не конфликтуют именами.
     /// </remarks>
-    private Counter CreateCounter(string name, string help, string[]? labelNames = null) =>
-        factory.CreateCounter(name, help, labelNames ?? []);
+    private Counter CreateCounter(string name, string help, string[]? labelNames = null)
+        => factory.CreateCounter(name, help, labelNames ?? []);
 
     /// <summary>
     /// Создаёт gauge в реестре этого приложения.
     /// </summary>
-    private Gauge CreateGauge(string name, string help, string[]? labelNames = null) =>
-        factory.CreateGauge(name, help, labelNames ?? []);
+    private Gauge CreateGauge(string name, string help, string[]? labelNames = null)
+        => factory.CreateGauge(name, help, labelNames ?? []);
 }

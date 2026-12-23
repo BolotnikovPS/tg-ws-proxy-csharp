@@ -3,6 +3,12 @@
 ###############################################################################
 * text=auto
 
+# .NET sources are CRLF per .editorconfig (end_of_line = crlf). Without this,
+# git stores them LF and CI (ubuntu) checkout fails `dotnet format whitespace`.
+*.cs     eol=crlf
+*.csproj eol=crlf
+*.props  eol=crlf
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

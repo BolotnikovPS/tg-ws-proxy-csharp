@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.Transport;
 using TgWsProxy.Infrastructure.Wire;
 
 namespace TgWsProxy.Test;
@@ -10,8 +12,8 @@ namespace TgWsProxy.Test;
 /// </summary>
 public class H2PacketCodecTests
 {
-    private static readonly byte[] Key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
-    private static readonly byte[] Iv = Enumerable.Range(101, 16).Select(i => (byte)i).ToArray();
+    private static readonly byte[] Key = [.. Enumerable.Range(1, 32).Select(i => (byte)i)];
+    private static readonly byte[] Iv = [.. Enumerable.Range(101, 16).Select(i => (byte)i)];
 
     // ---------- abridged ----------
 
@@ -101,7 +103,7 @@ public class H2PacketCodecTests
     public async Task ReadPacketAsync_Intermediate_LengthAboveLimit_Throws()
     {
         // Проверка лимита выполняется до чтения тела, поэтому достаточно заголовка.
-        var frame = BitConverter.GetBytes(Protocol.H2MaxPacket + 4);
+        var frame = BitConverter.GetBytes(AppConstants.Protocol.H2MaxPacket + 4);
 
         await Assert.ThrowsAsync<InvalidDataException>(
             () => ReadAsync(frame, Protocol.ProtoTagIntermediate));
@@ -211,23 +213,17 @@ public class H2PacketCodecTests
     }
 
     [Fact]
-    public void EncodeReply_EmptyBody_Throws()
-    {
-        Assert.Throws<InvalidDataException>(
+    public void EncodeReply_EmptyBody_Throws() => Assert.Throws<InvalidDataException>(
             () => H2PacketCodec.EncodeReply([], Protocol.ProtoTagIntermediate));
-    }
 
     [Fact]
-    public void EncodeReply_UnalignedBody_Throws()
-    {
-        Assert.Throws<InvalidDataException>(
+    public void EncodeReply_UnalignedBody_Throws() => Assert.Throws<InvalidDataException>(
             () => H2PacketCodec.EncodeReply(Pattern(30), Protocol.ProtoTagIntermediate));
-    }
 
     [Fact]
     public void EncodeReply_OversizedBody_Throws()
     {
-        var body = new byte[Protocol.H2MaxPacket + 4];
+        var body = new byte[AppConstants.Protocol.H2MaxPacket + 4];
 
         Assert.Throws<InvalidDataException>(
             () => H2PacketCodec.EncodeReply(body, Protocol.ProtoTagIntermediate));
@@ -282,8 +278,8 @@ public class H2PacketCodecTests
         return await H2PacketCodec.ReadPacketAsync(stream, decryptor, protoTag, CancellationToken.None);
     }
 
-    private static byte[] LengthPrefixed(int length, byte[] payload) =>
-        BitConverter.GetBytes(length).Concat(payload).ToArray();
+    private static byte[] LengthPrefixed(int length, byte[] payload)
+        => [.. BitConverter.GetBytes(length), .. payload];
 
     private static byte[] Pattern(int length)
     {

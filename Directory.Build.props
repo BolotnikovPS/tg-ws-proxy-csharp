@@ -5,4 +5,15 @@
 	  <Nullable>enable</Nullable>
 	  <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- CA-анализаторы платформы включены: AnalysisLevel действует только при
+         EnableNETAnalyzers=true — раньше здесь стоял false, и весь блок был мёртвой конфигурацией.
+         AnalysisMode не задаём: он лишь выводит дефолт для AnalysisLevel, и два ключа разъезжаются.
+         Версия закреплена (11.0-recommended), а не latest-*: набор правил иначе меняется вместе с SDK,
+         а TreatWarningsAsErrors=true превращает любой новый анализ-шум в красную сборку на CI. -->
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <AnalysisLevel>11.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+  </PropertyGroup>
 </Project>

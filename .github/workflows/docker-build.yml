@@ -27,8 +27,22 @@ jobs:
       - name: Build
         run: dotnet build TgWsProxy.slnx --no-restore -c Release
 
+      - name: Verify formatting
+        run: dotnet format TgWsProxy.slnx whitespace --verify-no-changes --no-restore
+
       - name: Test
-        run: dotnet test TgWsProxy.slnx --no-build -c Release
+        run: >
+          dotnet test TgWsProxy.slnx --no-build -c Release
+          --collect:"XPlat Code Coverage"
+          --results-directory TestResults
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: TestResults/**/coverage.cobertura.xml
+          if-no-files-found: warn
 
   build-and-push:
     name: Build & push (Docker Hub)

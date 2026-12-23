@@ -14,7 +14,7 @@ public sealed class PeerRateLimiter
     private volatile int _windowSeconds;
     private readonly Func<double> _clock;
     private readonly Dictionary<IPAddress, Counter> _counters = [];
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private double _lastSweep;
 
     public PeerRateLimiter(Config config)
@@ -97,7 +97,7 @@ public sealed class PeerRateLimiter
 
         lock (_sync)
         {
-            if (now - _lastSweep >= Constants.SweepIntervalSeconds || _counters.Count > Constants.MaxTrackedPeers)
+            if (now - _lastSweep >= AppConstants.Peers.SweepIntervalSeconds || _counters.Count > AppConstants.Peers.MaxTrackedPeers)
             {
                 Sweep(now);
             }

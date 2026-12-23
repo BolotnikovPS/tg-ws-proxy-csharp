@@ -9,7 +9,10 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Domain.Abstractions;
 using TgWsProxy.Domain.Exceptions;
+using TgWsProxy.Infrastructure.Transport;
 using TgWsProxy.Infrastructure.Wire;
+using static TgWsProxy.Domain.AppConstants.CfH2Lane;
+using TgWsProxy.Domain;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
@@ -20,20 +23,10 @@ namespace TgWsProxy.Infrastructure.Instances;
 /// </summary>
 internal sealed class CfH2Lane : IAsyncDisposable
 {
-    private const int MaxLaneRequests = 64;
-    private const long MaxLaneBytes = 32L * 1024 * 1024;
-    private const long MaxLaneReplyBytes = 32L * 1024 * 1024;
-    private const double DomainCooldownSeconds = 30.0;
-    private const int RequestTimeoutSeconds = 65;
-    private const int ConnectTimeoutSeconds = 8;
-    private const int PreflightTimeoutSeconds = 10;
-    private const double SlowResponseSeconds = 3.0;
 
-    /// <summary>Размер буфера чтения тела H2-ответа (арендуется в пуле на запрос).</summary>
-    private const int ReadChunkBytes = 64 * 1024;
 
     private readonly AsyncCapacityGate _capacity = new(MaxLaneRequests, MaxLaneBytes);
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly HashSet<CfH2Channel> _channels = [];
     private readonly IProxyStats _stats;
     private readonly ILogger _logger;
@@ -47,9 +40,9 @@ internal sealed class CfH2Lane : IAsyncDisposable
     private long _replays;
     private long _slowHeaders;
     private long _slowBodies;
-    private bool _closed;
 
-    public CfH2Lane(string host, int laneId, IProxyStats stats, ILogger logger)
+    /// <param name="allowInvalidCertificates">Разрешает невалидные сертификаты (диагностика).</param>
+    public CfH2Lane(string host, int laneId, IProxyStats stats, ILogger logger, bool allowInvalidCertificates)
     {
         Host = host;
         LaneId = laneId;
@@ -65,8 +58,11 @@ internal sealed class CfH2Lane : IAsyncDisposable
             EnableMultipleHttp2Connections = false,
             SslOptions = new SslClientAuthenticationOptions
             {
-                // Cloudflare-эндпоинты проверяются по SNI, цепочку upstream тоже не валидирует.
-                RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+                // По умолчанию цепочку сертификатов Cloudflare проверяем полностью (fail-closed).
+                // --allow-invalid-certs (mtproto.allowInvalidCertificates) отключает проверку
+                // для диагностики — как в DcReachabilityChecker и RawWebSocketFactory.
+                RemoteCertificateValidationCallback = (_, _, _, errors) =>
+                    allowInvalidCertificates || errors == SslPolicyErrors.None,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             },
         };
@@ -96,9 +92,11 @@ internal sealed class CfH2Lane : IAsyncDisposable
         {
             lock (_sync)
             {
-                return _closed;
+                return field;
             }
         }
+
+        private set;
     }
 
     /// <summary>Число установленных TCP-соединений HTTP/2 (для диагностики).</summary>
@@ -124,8 +122,8 @@ internal sealed class CfH2Lane : IAsyncDisposable
     /// <param name="length">Размер запроса в байтах.</param>
     /// <param name="wait">Ожидать освобождения места.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
-    public Task<bool> ReserveAsync(int length, bool wait, CancellationToken cancellationToken) =>
-        _capacity.ReserveAsync(length, wait, cancellationToken);
+    public Task<bool> ReserveAsync(int length, bool wait, CancellationToken cancellationToken)
+        => _capacity.ReserveAsync(length, wait, cancellationToken);
 
     /// <summary>Освобождает место в lane.</summary>
     /// <param name="length">Размер завершённого запроса в байтах.</param>
@@ -182,7 +180,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(PreflightTimeoutSeconds));
         var started = DateTimeOffset.UtcNow;
 
-        using var request = new HttpRequestMessage(HttpMethod.Head, $"https://{Host}{Protocol.H2ApiPath}")
+        using var request = new HttpRequestMessage(HttpMethod.Head, $"https://{Host}{AppConstants.Protocol.H2ApiPath}")
         {
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
@@ -254,7 +252,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"https://{Host}{Protocol.H2ApiPath}")
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"https://{Host}{AppConstants.Protocol.H2ApiPath}")
             {
                 Version = HttpVersion.Version20,
                 VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
@@ -300,7 +298,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
             channel.MarkHttpReceiving(true);
 
             var declared = response.Content.Headers.ContentLength;
-            if (declared is > Protocol.H2MaxPacket)
+            if (declared is > AppConstants.Protocol.H2MaxPacket)
             {
                 throw new InvalidDataException("H2 response Content-Length exceeds native packet bound");
             }
@@ -332,7 +330,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
                 _responses++;
             }
 
-            channel.OnHttpResponse(content.Length);
+            channel.OnHttpResponse();
 
             var bodySeconds = (DateTimeOffset.UtcNow - headersAt).TotalSeconds;
             if (headersSeconds + bodySeconds >= SlowResponseSeconds)
@@ -399,7 +397,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
     {
         lock (_sync)
         {
-            _closed = true;
+            Closed = true;
         }
 
         _capacity.Close();
@@ -410,8 +408,8 @@ internal sealed class CfH2Lane : IAsyncDisposable
     /// <summary>Текущее монотонное время в секундах (аналог <c>time.monotonic()</c>).</summary>
     internal static double CurrentTime() => Environment.TickCount64 / 1000.0;
 
-    private static string GetCfRay(HttpResponseMessage response) =>
-        response.Headers.TryGetValues("cf-ray", out var values) ? string.Concat(values) : "-";
+    private static string GetCfRay(HttpResponseMessage response)
+        => response.Headers.TryGetValues("cf-ray", out var values) ? string.Concat(values) : "-";
 
     /// <summary>
     /// Читает тело ответа с ограничением размера и учётом буфера lane.
@@ -436,7 +434,7 @@ internal sealed class CfH2Lane : IAsyncDisposable
                     break;
                 }
 
-                if (buffer.Length + read > Protocol.H2MaxPacket)
+                if (buffer.Length + read > AppConstants.Protocol.H2MaxPacket)
                 {
                     throw new InvalidDataException("H2 response exceeds native packet bound");
                 }

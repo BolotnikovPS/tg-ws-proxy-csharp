@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TgWsProxy.Domain;
+using static TgWsProxy.Domain.AppConstants.Config;
 
 namespace TgWsProxy.Application.StartConfig;
 
@@ -9,7 +10,7 @@ namespace TgWsProxy.Application.StartConfig;
 /// Чтение и запись файла конфигурации <c>config.json</c>.
 ///
 /// Модель приоритетов (F-2.2): встроенные умолчания → файл. Аргументы командной строки
-/// конфигурацию не задают — от CLI остался только путь к файлу (<see cref="BootstrapOptions"/>).
+/// конфигурацию не задают; путь к файлу — только переменная окружения <c>TGWS_CONFIG</c>.
 ///
 /// Файл читается в два шага. Сначала документ разбирается как дерево
 /// <see cref="JsonDocument"/>: это позволяет выдать точные ошибки по неизвестным ключам и
@@ -21,30 +22,15 @@ namespace TgWsProxy.Application.StartConfig;
 /// </summary>
 public static class ConfigFileLoader
 {
-    /// <summary>Имя файла конфигурации, если путь не задан явно.</summary>
-    public const string DefaultFileName = "config.json";
-
-    /// <summary>
-    /// Ключ прежних версий с единственным секретом (F-8.3). Принимается при чтении и
-    /// переносится в <c>tokens</c>; при записи больше не создаётся.
-    /// </summary>
-    public const string LegacySecretKey = "secret";
-
     /// <summary>
     /// Разрешает путь к файлу конфигурации.
-    /// Явно указанный путь (CLI или <c>TGWS_CONFIG</c>) используется как есть, без проверки
+    /// Явно указанный путь (<c>TGWS_CONFIG</c>) используется как есть, без проверки
     /// существования: вызывающая сторона решает, ошибка это или нет.
-    /// Без явного пути берётся <c>config.json</c> в текущем каталоге.
+    /// Без переменной окружения берётся <c>config.json</c> в текущем каталоге.
     /// </summary>
-    /// <param name="explicitPath">Путь из CLI.</param>
     /// <returns>Абсолютный или относительный путь и признак того, что он задан явно.</returns>
-    public static (string Path, bool IsExplicit) ResolvePath(string? explicitPath)
+    public static (string Path, bool IsExplicit) ResolvePath()
     {
-        if (!string.IsNullOrWhiteSpace(explicitPath))
-        {
-            return (explicitPath.Trim(), true);
-        }
-
         var fromEnvironment = Environment.GetEnvironmentVariable("TGWS_CONFIG");
         if (!string.IsNullOrWhiteSpace(fromEnvironment))
         {
@@ -62,7 +48,7 @@ public static class ConfigFileLoader
     /// проигнорировать опечатку в пути хуже, чем упасть при старте.
     /// </summary>
     /// <param name="path">Путь к файлу.</param>
-    /// <param name="isExplicit">Задан ли путь явно (<c>--config</c> или <c>TGWS_CONFIG</c>).</param>
+    /// <param name="isExplicit">Задан ли путь явно (переменной <c>TGWS_CONFIG</c>).</param>
     /// <returns>Конфигурация: умолчания, перекрытые файлом.</returns>
     /// <exception cref="ArgumentException">Файл задан явно, но не найден; файл некорректен.</exception>
     public static Config Load(string path, bool isExplicit)
@@ -138,11 +124,16 @@ public static class ConfigFileLoader
                 // F-8.3: прежний единственный ключ secret переносится в список токенов.
                 // Миграция выполняется при чтении, а не отдельным шагом: иначе пришлось бы
                 // держать в модели два источника правды и решать, какой из них главнее.
+                // Токены теперь на верхнем уровне конфигурации (общие для MTProto и webProxy).
                 if (dto.Tokens is null or { Count: 0 }
                     && TryReadLegacySecret(document.RootElement, out var legacySecret))
                 {
                     dto.Tokens = [TokenBootstrap.CreateDefaultToken(legacySecret)];
                 }
+
+                // Плоские лог-ключи прежних версий переносятся во вложенный блок logs.
+                // Новый блок logs имеет приоритет: если он уже задан, плоские ключи игнорируются.
+                dto.Logs ??= TryReadLegacyLogs(document.RootElement);
 
                 return dto;
             }
@@ -205,8 +196,20 @@ public static class ConfigFileLoader
         var tempPath = path + ".tmp";
         File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
+        // Ограничиваем доступ к секретам (webApiToken, mtproto.secret) ещё во временном файле.
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
         // File.Move с overwrite атомарен в пределах одной файловой системы на Windows и Unix.
         File.Move(tempPath, path, overwrite: true);
+
+        // rename сохраняет атрибуты источника, но на всякий случай фиксируем 0600 и на цели.
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     /// <summary>Настройки чтения: комментарии и висячие запятые — для ручного редактирования.</summary>
@@ -253,6 +256,38 @@ public static class ConfigFileLoader
     }
 
     /// <summary>
+    /// Читает плоские лог-ключи прежних версий из корня файла и собирает из них блок <c>logs</c>.
+    /// Возвращает <see langword="null"/>, если ни один из ключей не присутствует.
+    /// </summary>
+    private static LogsConfigDto? TryReadLegacyLogs(JsonElement root)
+    {
+        LogsConfigDto? result = null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, LegacyLogPathKey, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                result ??= new LogsConfigDto();
+                result.Path = property.Value.GetString();
+            }
+            else if (string.Equals(property.Name, LegacyLogMaxMegabytesKey, StringComparison.OrdinalIgnoreCase)
+                && property.Value.TryGetDouble(out var maxMegabytes))
+            {
+                result ??= new LogsConfigDto();
+                result.MaxMegabytes = maxMegabytes;
+            }
+            else if (string.Equals(property.Name, LegacyLogRetainedFileCountKey, StringComparison.OrdinalIgnoreCase)
+                && property.Value.TryGetInt32(out var retainedFileCount))
+            {
+                result ??= new LogsConfigDto();
+                result.RetainedFileCount = retainedFileCount;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Проверяет, что каждый ключ верхнего уровня известен DTO.
     /// Проверка выполняется по именам свойств DTO, поэтому список ключей не дублируется вручную
     /// и не рассинхронизируется при добавлении новых параметров.
@@ -271,6 +306,12 @@ public static class ConfigFileLoader
         // F-8.3: secret убран из модели, но файл с ним обязан читаться — иначе обновление
         // версии падало бы на «Unknown config key» вместо тихой миграции.
         known.Add(LegacySecretKey);
+
+        // Плоские лог-ключи прежних версий (logPath/logMaxMegabytes/logRetainedFileCount)
+        // тоже принимаются при чтении и переносятся в блок logs.
+        known.Add(LegacyLogPathKey);
+        known.Add(LegacyLogMaxMegabytesKey);
+        known.Add(LegacyLogRetainedFileCountKey);
 
         List<string>? unknown = null;
         foreach (var property in root.EnumerateObject())

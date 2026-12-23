@@ -11,9 +11,9 @@ namespace TgWsProxy.Application.Logic;
 /// <see cref="PeerRateLimiter"/>, но горячий путь (пересылка байт) не берёт блокировку:
 /// ключи лежат в <see cref="ConcurrentDictionary{TKey,TValue}"/>, а счётчики меняются
 /// через <see cref="Interlocked"/>. Фоновая очистка удаляет пары без активных соединений,
-/// у которых истёк TTL, и удерживает размер реестра в пределах <see cref="Constants.MaxTrackedPeers"/>.
+/// у которых истёк TTL, и удерживает размер реестра в пределах <see cref="AppConstants.Peers.MaxTrackedPeers"/>.
 /// </summary>
-public sealed class PeerStatsRegistry : IPeerStatsRegistry
+internal sealed class PeerStatsRegistry : IPeerStatsRegistry
 {
     private readonly double _ttlSeconds;
     private readonly Func<double> _clock;
@@ -34,16 +34,16 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
     /// </param>
     public PeerStatsRegistry(Config config, IProxyTokenRegistry? tokens = null)
         : this(
-            config.EnablePerIpStats,
-            config.PerIpStatsTtlSeconds,
-            config.PerIpStatsMaxPeers,
+            config.Stats.Enabled,
+            config.Stats.TtlSeconds,
+            config.Stats.MaxPeers,
             static () => Environment.TickCount64 / 1000.0,
             static () => DateTimeOffset.UtcNow,
             tokens)
     {
     }
 
-    internal PeerStatsRegistry(bool enabled, int ttlSeconds, int maxTrackedPeers = Constants.MaxTrackedPeers)
+    internal PeerStatsRegistry(bool enabled, int ttlSeconds, int maxTrackedPeers = AppConstants.Peers.MaxTrackedPeers)
         : this(
             enabled,
             ttlSeconds,
@@ -62,7 +62,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
     /// <param name="clock">Источник монотонного времени в секундах.</param>
     /// <param name="wallClock">Источник календарного времени для <c>firstSeen</c>/<c>lastSeen</c>.</param>
     internal PeerStatsRegistry(bool enabled, int ttlSeconds, Func<double> clock, Func<DateTimeOffset> wallClock)
-        : this(enabled, ttlSeconds, Constants.MaxTrackedPeers, clock, wallClock, null)
+        : this(enabled, ttlSeconds, AppConstants.Peers.MaxTrackedPeers, clock, wallClock, null)
     {
     }
 
@@ -85,7 +85,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
     {
         IsEnabled = enabled;
         _ttlSeconds = ttlSeconds;
-        MaxPeers = maxTrackedPeers > 0 ? maxTrackedPeers : Constants.MaxTrackedPeers;
+        MaxPeers = maxTrackedPeers > 0 ? maxTrackedPeers : AppConstants.Peers.MaxTrackedPeers;
         _clock = clock;
         _wallClock = wallClock;
         _tokens = tokens;
@@ -277,8 +277,8 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
     }
 
     /// <summary>Запись без единого события: ни соединений, ни байт, ни отказов.</summary>
-    private static bool IsEmpty(PeerStatsSnapshot snapshot) =>
-        snapshot.ActiveConnections == 0
+    private static bool IsEmpty(PeerStatsSnapshot snapshot)
+        => snapshot.ActiveConnections == 0
         && snapshot.TotalConnections == 0
         && snapshot.BlockedConnections == 0
         && snapshot.LimitedConnections == 0
@@ -290,7 +290,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
         && snapshot.PoolMisses == 0;
 
     /// <summary>Собирает снимок одной пары с согласованным чтением счётчиков.</summary>
-    private PeerStatsSnapshot ToSnapshot(
+    private static PeerStatsSnapshot ToSnapshot(
         PeerKey key,
         PeerCounter counter,
         double nowMono,
@@ -426,7 +426,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
         }
     }
 
-    /// <summary>Запускает очистку не чаще <see cref="Constants.SweepIntervalSeconds"/>; один проход за раз.</summary>
+    /// <summary>Запускает очистку не чаще <see cref="AppConstants.Peers.SweepIntervalSeconds"/>; один проход за раз.</summary>
     private void MaybeSweep()
     {
         if (_ttlSeconds <= 0)
@@ -435,7 +435,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
         }
 
         var now = _clock();
-        if (now - Volatile.Read(ref _lastSweep) < Constants.SweepIntervalSeconds)
+        if (now - Volatile.Read(ref _lastSweep) < AppConstants.Peers.SweepIntervalSeconds)
         {
             return;
         }
@@ -448,7 +448,7 @@ public sealed class PeerStatsRegistry : IPeerStatsRegistry
 
         try
         {
-            if (now - _lastSweep < Constants.SweepIntervalSeconds)
+            if (now - _lastSweep < AppConstants.Peers.SweepIntervalSeconds)
             {
                 return;
             }

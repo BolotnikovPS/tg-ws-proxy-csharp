@@ -8,6 +8,8 @@ using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Application.Logic;
 using TgWsProxy.Application.StartConfig;
 using TgWsProxy.Domain;
+using TgWsProxy.Infrastructure.Transport;
+using static TgWsProxy.Domain.AppConstants.Diagnostics;
 
 namespace TgWsProxy.Infrastructure.Diagnostics;
 
@@ -28,20 +30,18 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
     /// <summary>Таймаут одной попытки соединения (TCP+TLS+WS-апгрейд).</summary>
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>Сколько доменов встроенного пула пробовать, когда cfProxyDomains пуст.</summary>
-    private const int BuiltinCfProxySample = 3;
 
-    public async Task<DcCheckReport> CheckAsync(CancellationToken ct = default)
+    public async Task<DcCheckReport> CheckAsync(CancellationToken ct)
     {
-        var cfProxyDomains = cfg.CfProxyDomains.Count > 0
-            ? cfg.CfProxyDomains
+        var cfProxyDomains = cfg.CfProxy.Domains.Count > 0
+            ? cfg.CfProxy.Domains
             : [.. CfDomains.DefaultDomains.Take(BuiltinCfProxySample)];
 
-        var workerDomains = cfg.CfProxyWorkerDomains;
+        var workerDomains = cfg.CfProxy.WorkerDomains;
 
         // «Прямой TCP» проверяет IP из настройки DC → IP, а если DC там нет — дефолтный IP Telegram.
-        var configuredDcIp = cfg.DcIp.Count > 0
-            ? ConfigDefaults.ParseDcIpList(cfg.DcIp)
+        var configuredDcIp = cfg.MtProto.DcIp.Count > 0
+            ? ConfigDefaults.ParseDcIpList(cfg.MtProto.DcIp)
             : [];
 
         var directWs = BuildRouteAsync("directWs", "Прямой WebSocket", ProbeDirectWsAsync, null, ct);
@@ -55,7 +55,7 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
             "cfProxy",
             "Cloudflare-фронтинг",
             (dc, c) => ProbeAnyHostAsync(dc, [.. cfProxyDomains.Select(d => $"kws{dc}.{d}")], c),
-            cfg.CfProxyDomains.Count == 0 ? "использован встроенный пул (сэмпл из 3)" : null,
+            cfg.CfProxy.Domains.Count == 0 ? "использован встроенный пул (сэмпл из 3)" : null,
             ct);
         var cfWorker = BuildRouteAsync(
             "cfWorker",
@@ -87,20 +87,20 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
     {
         var wsDc = dc == 203 ? 2 : dc;
         var host = $"kws{wsDc}.web.telegram.org";
-        var outcome = await ProbeWsAsync(host, host, Protocol.WsPath, ct).ConfigureAwait(false);
+        var outcome = await ProbeWsAsync(host, host, AppConstants.Protocol.WsPath, ct).ConfigureAwait(false);
         return new DcResult(dc, outcome.Ok, outcome.Ms, outcome.Err, null, null);
     }
 
-    private static async Task<DcResult> ProbeDirectTcpAsync(int dc, IReadOnlyDictionary<int, string> configured, CancellationToken ct)
+    private static async Task<DcResult> ProbeDirectTcpAsync(int dc, Dictionary<int, string> configured, CancellationToken ct)
     {
         var ip = configured.TryGetValue(dc, out var custom) && !string.IsNullOrEmpty(custom)
             ? custom
             : Protocol.DcDefaultIps[dc];
-        var outcome = await ProbeTcpAsync(ip, Protocol.WsPort, ct).ConfigureAwait(false);
+        var outcome = await ProbeTcpAsync(ip, AppConstants.Protocol.WsPort, ct).ConfigureAwait(false);
         return new DcResult(dc, outcome.Ok, outcome.Ms, outcome.Err, null, ip);
     }
 
-    private async Task<DcResult> ProbeWorkerAsync(int dc, IReadOnlyList<string> domains, CancellationToken ct)
+    private async Task<DcResult> ProbeWorkerAsync(int dc, List<string> domains, CancellationToken ct)
     {
         if (domains.Count == 0)
         {
@@ -108,7 +108,7 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
         }
 
         var dst = Protocol.DcDefaultIps[dc];
-        var path = $"{Protocol.WsPath}?dst={Uri.EscapeDataString(dst)}&dc={dc}";
+        var path = $"{AppConstants.Protocol.WsPath}?dst={Uri.EscapeDataString(dst)}&dc={dc}";
         var targets = domains.Select(d => (Host: d, Sni: d, Path: path)).ToList();
         return await ProbeManyAsync(dc, targets, ct).ConfigureAwait(false);
     }
@@ -120,13 +120,13 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
             return new DcResult(dc, false, null, "не настроено", null, null);
         }
 
-        var targets = hosts.Select(h => (Host: h, Sni: h, Path: Protocol.WsPath)).ToList();
+        var targets = hosts.Select(h => (Host: h, Sni: h, Path: AppConstants.Protocol.WsPath)).ToList();
         return await ProbeManyAsync(dc, targets, ct).ConfigureAwait(false);
     }
 
     private async Task<DcResult> ProbeManyAsync(
         int dc,
-        IReadOnlyList<(string Host, string Sni, string Path)> targets,
+        List<(string Host, string Sni, string Path)> targets,
         CancellationToken ct)
     {
         var outcomes = await Task.WhenAll(targets.Select(t => ProbeWsAsync(t.Host, t.Sni, t.Path, ct))).ConfigureAwait(false);
@@ -150,12 +150,12 @@ internal sealed class DcReachabilityChecker(Config cfg) : IDcReachabilityChecker
             tcp = new TcpClient();
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(ProbeTimeout);
-            await tcp.ConnectAsync(host, Protocol.WsPort, cts.Token).ConfigureAwait(false);
+            await tcp.ConnectAsync(host, AppConstants.Protocol.WsPort, cts.Token).ConfigureAwait(false);
 
             ssl = new SslStream(
                 tcp.GetStream(),
                 false,
-                (_, _, _, errors) => cfg.AllowInvalidCertificates || errors == SslPolicyErrors.None);
+                (_, _, _, errors) => cfg.MtProto.AllowInvalidCertificates || errors == SslPolicyErrors.None);
             await ssl.AuthenticateAsClientAsync(
                 new SslClientAuthenticationOptions
                 {

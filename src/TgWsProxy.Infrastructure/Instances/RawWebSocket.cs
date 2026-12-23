@@ -7,19 +7,12 @@ using Microsoft.Extensions.Logging;
 using TgWsProxy.Application.Abstractions;
 using TgWsProxy.Domain.Exceptions;
 using TgWsProxy.Infrastructure.IO;
+using static TgWsProxy.Domain.AppConstants.Ws;
 
 namespace TgWsProxy.Infrastructure.Instances;
 
 internal sealed class RawWebSocket(Socket client, Stream transport, string scope, ILogger logger, int wsMaxFrameBytes) : IRawWebSocket
 {
-    /// <summary>
-    /// Предельный суммарный размер пачки кадров, которые склеиваются в один write.
-    /// Выше этого порога кадры отправляются по одному, чтобы не арендовать
-    /// крупный буфер из пула.
-    /// </summary>
-    private const int MaxCoalescedBatchBytes = 256 * 1024;
-
-    private bool _closed;
 
     /// <summary>
     /// Переиспользуемый буфер для чтения коротких заголовков WS-фрейма (2 байта
@@ -37,14 +30,14 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
     private readonly WsBinaryMessageAssembler _assembler = new();
 
     /// <inheritdoc />
-    public bool IsClosed => _closed;
+    public bool IsClosed { get; private set; }
 
     /// <inheritdoc />
     public bool IsRemoteClosed
     {
         get
         {
-            if (_closed)
+            if (IsClosed)
             {
                 return true;
             }
@@ -71,7 +64,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
 
     public async Task Send(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
     {
-        if (_closed)
+        if (IsClosed)
         {
             throw new IOException("WebSocket closed");
         }
@@ -87,9 +80,38 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
         }
     }
 
+    /// <summary>
+    /// Отправляет кадр инициализации relay-сессии с таймаутом
+    /// <see cref="SendInitTimeoutSeconds"/> (порт upstream <c>send_init</c>).
+    /// </summary>
+    /// <remarks>
+    /// Upstream оборачивает первый <c>send</c> в <c>wait_for(..., 10)</c> и при любой
+    /// ошибке помечает соединение закрытым и делает <c>transport.abort()</c>. Смысл в том,
+    /// что к этому моменту relay-init уже требует ответа сервера: если отправка не
+    /// уложилась в 10 секунд, соединение бесполезно, и держать его нельзя — иначе
+    /// «зависшая» сессия занимает сокет и слот в пуле до таймаута простоя.
+    /// </remarks>
+    public async Task SendInit(ReadOnlyMemory<byte> data)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(SendInitTimeoutSeconds));
+        try
+        {
+            await Send(data, cts.Token);
+        }
+        catch (Exception)
+        {
+            IsClosed = true;
+            AbortTransport();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Отправляет несколько бинарных кадров подряд (один сброс в сокет).
+    /// </summary>
     public async Task SendBatch(IReadOnlyList<ReadOnlyMemory<byte>> parts, CancellationToken cancellationToken)
     {
-        if (_closed)
+        if (IsClosed)
         {
             throw new IOException("WebSocket closed");
         }
@@ -118,7 +140,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
 
     public async Task<byte[]?> Recv(CancellationToken cancellationToken)
     {
-        while (!_closed)
+        while (!IsClosed)
         {
             (bool fin, byte opcode, byte[] payload) frame;
             try
@@ -127,7 +149,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
             }
             catch (EndOfStreamException)
             {
-                _closed = true;
+                IsClosed = true;
                 logger.LogDebug("[{Scope}] WS read ended (peer closed TCP without WS close frame)", scope);
                 return null;
             }
@@ -144,7 +166,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
             var (fin, opcode, payload) = frame;
             if (opcode == 0x8)
             {
-                _closed = true;
+                IsClosed = true;
                 return null;
             }
             if (opcode == 0x9)
@@ -169,23 +191,109 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
 
     public async Task Close(CancellationToken cancellationToken)
     {
+        var abort = false;
         try
         {
-            if (_closed)
+            // Отправка close-кадра — только для соединения, которое мы закрываем первыми.
+            if (!IsClosed)
             {
-                return;
+                IsClosed = true;
+                _assembler.Reset();
+                // Дренаж close-кадра ограничен CLOSE_TIMEOUT (upstream v1.12.0).
+                // Раньше отправка шла без ограничения: сервер, переставший читать,
+                // держал drain бесконечно, и соединение не освобождало дескриптор.
+                using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                drainCts.CancelAfter(TimeSpan.FromSeconds(CloseTimeoutSeconds));
+                try
+                {
+                    await WriteMaskedFrame(0x8, ReadOnlyMemory<byte>.Empty, drainCts.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    abort = true;
+                }
+                catch (Exception)
+                {
+                    // Порванное соединение close-кадр уже не отправит — ресурсы освободим ниже.
+                }
             }
-
-            _closed = true;
-            _assembler.Reset();
-            try { await WriteMaskedFrame(0x8, ReadOnlyMemory<byte>.Empty, cancellationToken); } catch { }
-            try { await transport.DisposeAsync(); } catch { }
-            try { client.Close(); } catch { }
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "[{Scope}] Failed to close WS connection", scope);
         }
+        finally
+        {
+            // Освобождение ресурсов не должно зависеть от того, кто выставил IsClosed.
+            // Путь чтения ставит флаг раньше (EOF в Recv или close-кадр от сервера),
+            // и ранний выход из метода оставлял сокет и поток открытыми до финализатора:
+            // протухшие соединения из пула так и не освобождали дескриптор.
+            // Порт upstream v1.11.4 (1636903c), где закрытие writer перенесено в finally.
+            if (abort || !await TryDisposeTransportAsync())
+            {
+                if (abort)
+                {
+                    logger.LogDebug(
+                        "[{Scope}] WS close drain exceeded {Timeout:F1}s; aborting transport",
+                        scope, CloseTimeoutSeconds);
+                }
+
+                AbortTransport();
+            }
+            else
+            {
+                try { client.Close(); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Освобождает транспорт, ограничивая ожидание значением
+    /// <see cref="CloseTimeoutSeconds"/> (upstream ограничивает <c>wait_closed()</c>).
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/>, если транспорт освобождён; <see langword="false"/> —
+    /// если ожидание не уложилось в лимит и соединение нужно обрывать.
+    /// </returns>
+    private async Task<bool> TryDisposeTransportAsync()
+    {
+        var dispose = transport.DisposeAsync().AsTask();
+
+        // CA2027: таймер снимается через using — иначе при быстром Dispose он живёт
+        // до истечения CloseTimeoutSeconds и держит таймер на каждое закрытое соединение.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(CloseTimeoutSeconds));
+        var completed = await Task
+            .WhenAny(dispose, Task.Delay(Timeout.Infinite, limit.Token))
+            .ConfigureAwait(false);
+        if (completed != dispose)
+        {
+            return false;
+        }
+
+        try
+        {
+            await dispose.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Соединение уже нерабочее; сокет закроем как при аварийном обрыве.
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Аварийно обрывает соединение — аналог upstream <c>transport.abort()</c>:
+    /// сокет закрывается без дренажа, с RST (linger 0), close-кадр не отправляется.
+    /// </summary>
+    private void AbortTransport()
+    {
+        IsClosed = true;
+        _assembler.Reset();
+        try { client.LingerState = new LingerOption(enable: true, seconds: 0); } catch { }
+        try { client.Close(); } catch { }
+        try { transport.Dispose(); } catch { }
     }
 
     /// <summary>
@@ -218,7 +326,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
 
         if (len > (ulong)wsMaxFrameBytes)
         {
-            _closed = true;
+            IsClosed = true;
             throw new WsFrameTooLargeException(len, wsMaxFrameBytes);
         }
 
@@ -291,13 +399,13 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
 
     /// <summary>Полный размер кадра с учётом 4-байтовой маски.</summary>
     /// <param name="payloadLength">Длина payload.</param>
-    private static int FrameLength(int payloadLength) =>
-        2 + ExtLenBytes(payloadLength) + 4 + payloadLength;
+    private static int FrameLength(int payloadLength)
+        => 2 + ExtLenBytes(payloadLength) + 4 + payloadLength;
 
     /// <summary>Количество байт расширенной длины в заголовке кадра.</summary>
     /// <param name="payloadLength">Длина payload.</param>
-    private static int ExtLenBytes(int payloadLength) =>
-        payloadLength < 126 ? 0 : payloadLength < 65536 ? 2 : 8;
+    private static int ExtLenBytes(int payloadLength)
+        => payloadLength < 126 ? 0 : payloadLength < 65536 ? 2 : 8;
 
     /// <summary>
     /// Записывает кадр (заголовок, маска, замаскированный payload) в буфер.
@@ -385,7 +493,7 @@ internal sealed class RawWebSocket(Socket client, Stream transport, string scope
                 mask[0], mask[1], mask[2], mask[3],
                 mask[0], mask[1], mask[2], mask[3]);
 
-            var limit = data.Length - (data.Length % Vector128<byte>.Count);
+            var limit = data.Length - data.Length % Vector128<byte>.Count;
             for (; i < limit; i += Vector128<byte>.Count)
             {
                 var block = Vector128.LoadUnsafe(

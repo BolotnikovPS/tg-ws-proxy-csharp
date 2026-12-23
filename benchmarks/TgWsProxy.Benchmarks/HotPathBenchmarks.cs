@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.Logging.Abstractions;
 using TgWsProxy.Application.Logic;
+using TgWsProxy.Domain;
 using TgWsProxy.Infrastructure.Instances;
 using TgWsProxy.Infrastructure.Wire;
 
@@ -18,28 +19,31 @@ namespace TgWsProxy.Benchmarks;
 /// </summary>
 
 [MemoryDiagnoser]
-public class CryptoBenchmarks
+internal sealed class CryptoBenchmarks : IDisposable
 {
     private IncrementalCipher _cipher = null!;
     private byte[] _input = null!;
     private byte[] _output = null!;
 
     [Params(1024, 8192)]
-    public int Size;
+    public int Size { get; set; }
 
     [GlobalSetup]
     public void Setup()
     {
         _cipher = new IncrementalCipher(
-            Enumerable.Range(1, 32).Select(i => (byte)i).ToArray(),
-            Enumerable.Range(41, 16).Select(i => (byte)i).ToArray());
+            [.. Enumerable.Range(1, 32).Select(i => (byte)i)],
+            [.. Enumerable.Range(41, 16).Select(i => (byte)i)]);
         _input = new byte[Size];
         _output = new byte[Size];
         RandomNumberGenerator.Fill(_input);
     }
 
     [GlobalCleanup]
-    public void Cleanup() => _cipher.Dispose();
+    public void Cleanup() => Dispose();
+
+    /// <summary>CA1001: тип владеет IncrementalCipher и обязан быть высвобождаемым.</summary>
+    public void Dispose() => _cipher.Dispose();
 
     // Size кратен 16, поэтому после каждого вызова поток возвращается на границу блока
     // и быстрый векторный путь (Vector128) остаётся активным — как в реальном трафике.
@@ -60,7 +64,7 @@ public class MsgSplitterBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _splitter = new MsgSplitter(Protocol.ProtoAbridgedInt);
+        _splitter = new MsgSplitter(AppConstants.Protocol.ProtoAbridgedInt);
 
         // Каждый байт 0x20 = 32 слова → payload 128 байт, заголовок 1 байт → пакет 129 байт.
         // 1290 = 10 пакетов, 12900 = 100 пакетов.
@@ -115,7 +119,7 @@ public class PeerStatsBenchmarks
 
         for (var i = 0; i < Peers; i++)
         {
-            var ip = new IPAddress(new byte[] { 10, (byte)(i >> 16), (byte)(i >> 8), (byte)i });
+            var ip = new IPAddress([10, (byte)(i >> 16), (byte)(i >> 8), (byte)i]);
             _registry.ConnectionOpened(ip);
             _registry.AddBytesUp(ip, null, 1000);
             _registry.AddBytesDown(ip, null, 2000);

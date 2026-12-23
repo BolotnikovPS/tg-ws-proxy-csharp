@@ -1,3 +1,4 @@
+using TgWsProxy.Domain;
 namespace TgWsProxy.Infrastructure.WebProxy;
 
 /// <summary>Результат обработки восходящего батча <c>POST /api/v1/up</c>.</summary>
@@ -35,8 +36,8 @@ public sealed class WebProxyHttpSession : IAsyncDisposable
     }
 
     private readonly RelayMultiplexer _multiplexer;
-    private readonly object _sync = new();
-    private readonly List<byte[]> _pending = new();
+    private readonly Lock _sync = new();
+    private readonly List<byte[]> _pending = [];
     private readonly SemaphoreSlim _upGate = new(1, 1);
     private readonly int _maxPendingBytes;
     private readonly int _maxPendingItems;
@@ -53,12 +54,12 @@ public sealed class WebProxyHttpSession : IAsyncDisposable
 
     /// <param name="startBridge">Запуск моста для открытого потока.</param>
     /// <param name="maxStreamsPerSession">
-    /// Предел одновременных потоков (<c>webProxyMaxStreamsPerSession</c>), <c>0</c> — без ограничения.
+    /// Предел одновременных потоков (<c>webProxy.maxStreamsPerSession</c>), <c>0</c> — без ограничения.
     /// </param>
     /// <param name="tryAcquireGlobalStream">Резерв слота в глобальном бюджете потоков.</param>
     /// <param name="releaseGlobalStream">Возврат глобального слота.</param>
     /// <param name="maxPendingBytes">
-    /// Предел байт в исходящей очереди (<c>webProxyMaxPendingBytesPerSession</c>); при превышении
+    /// Предел байт в исходящей очереди (<c>webProxy.maxPendingBytesPerSession</c>); при превышении
     /// сессия закрывается — клиент обязан переподключиться (F-W.25).
     /// </param>
     /// <param name="maxPendingItems">Предел числа кадров в исходящей очереди (F-W.25).</param>
@@ -75,7 +76,7 @@ public sealed class WebProxyHttpSession : IAsyncDisposable
         _multiplexer = new RelayMultiplexer(
             new Sink(this),
             startBridge,
-            RelayFrameCodec.InitialStreamWindow,
+            AppConstants.WebProxy.InitialStreamWindow,
             maxStreamsPerSession,
             tryAcquireGlobalStream,
             releaseGlobalStream);
@@ -301,7 +302,7 @@ public sealed class WebProxyHttpSession : IAsyncDisposable
         var count = 0;
         while (!remaining.IsEmpty)
         {
-            if (count >= RelayFrameCodec.MaxBatchFrames)
+            if (count >= AppConstants.WebProxy.MaxBatchFrames)
             {
                 frames = null!;
                 return false;

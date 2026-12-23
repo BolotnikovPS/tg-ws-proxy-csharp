@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -39,7 +40,10 @@ internal sealed class ClientSessionHandler(
     {
         stats.IncConnectionsTotal();
         stats.IncConnectionsActive();
-        using var _ = client;
+
+        // Структурированная корреляция сессии: ConnectionId/Peer попадают во все события
+        // сессии, включая те, куда scope не передаётся явно.
+        using var sessionLog = SessionLogScope.Begin(logger, context);
 
         var stopwatch = Stopwatch.StartNew();
         CountingStream? countingStream = null;
@@ -53,7 +57,7 @@ internal sealed class ClientSessionHandler(
         try
         {
             client.NoDelay = true;
-            var sockBuf = Math.Max(4, cfg.SocketBufferKb) * 1024;
+            var sockBuf = Math.Max(4, cfg.MtProto.SocketBufferKb) * 1024;
             client.ReceiveBufferSize = sockBuf;
             client.SendBufferSize = sockBuf;
             await using var stream = new NetworkStream(client);
@@ -125,10 +129,17 @@ internal sealed class ClientSessionHandler(
             sessionDc = hs.Dc >= 10000 ? hs.Dc - 10000 : hs.Dc;
             sessionMedia = hs.IsMedia;
 
+            // Токен/DC/media известны только после handshake — дополняем scoped-свойства.
+            using var routeLog = SessionLogScope.BeginRoute(logger, token.Id, sessionDc, sessionMedia);
+
             // Фаза «после handshake» (relay init → криптоконтекст → WS-пул/fallback) общая для
             // TCP-режима и web-proxy — вынесена в MtProtoBridgeEngine поверх произвольного Stream.
+            // Наблюдатель за клиентом (порт upstream client_setup) отменяет дозвон в fallback,
+            // если клиент ушёл, пока соединение с Telegram ещё устанавливалось.
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            await using var clientWatch = ClientDisconnectWatch.Start(client, sessionCts, context.Scope, logger);
             sessionRoute = await engine
-                .BridgeAsync(countingStream, handshakeBytes, hs, token, label, context.Address, cancellationToken)
+                .BridgeAsync(countingStream, handshakeBytes, hs, token, label, context.Address, sessionCts.Token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -166,7 +177,7 @@ internal sealed class ClientSessionHandler(
                 context.Scope,
                 context.Peer,
                 sessionToken,
-                sessionDc?.ToString() ?? "-",
+                sessionDc?.ToString(CultureInfo.InvariantCulture) ?? "-",
                 sessionMedia,
                 sessionRoute,
                 sessionUp,
@@ -258,8 +269,8 @@ internal sealed class ClientSessionHandler(
     /// </summary>
     private static bool IsExpectedDisconnect(IOException ex)
         => ex is EndOfStreamException ||
-        (ex.InnerException is SocketException se &&
-         se.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted) ||
+        ex.InnerException is SocketException se &&
+         se.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted ||
         string.Equals(ex.Message, "Connection closed", StringComparison.OrdinalIgnoreCase);
 
 }
